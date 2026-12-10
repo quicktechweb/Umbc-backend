@@ -1,0 +1,67 @@
+import mongoose from 'mongoose'
+
+const categorySchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    slug: { type: String, default: '', trim: true },
+    image: { type: String, default: '' },
+    showOnHome: { type: Boolean, default: true },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+
+const subCategorySchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    categoryName: { type: String, required: true, trim: true },
+    image: { type: String, default: '' },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+subCategorySchema.index({ categoryName: 1, name: 1 }, { unique: true })
+
+const childCategorySchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    categoryName: { type: String, required: true, trim: true },
+    subCategoryName: { type: String, required: true, trim: true },
+    image: { type: String, default: '' },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+childCategorySchema.index(
+  { categoryName: 1, subCategoryName: 1, name: 1 },
+  { unique: true },
+)
+
+const brandSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    slug: { type: String, default: '', trim: true },
+    tagline: { type: String, default: '', trim: true },
+    country: { type: String, default: 'Bangladesh', trim: true },
+    image: { type: String, default: '' },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+
+const supplierSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    phone: { type: String, default: '', trim: true },
+    email: { type: String, default: '', trim: true },
+    address: { type: String, default: '', trim: true },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+
+export const Category = mongoose.model('Category', categorySchema)
+export const SubCategory = mongoose.model('SubCategory', subCategorySchema)
+export const ChildCategory = mongoose.model('ChildCategory', childCategorySchema)
+export const Brand = mongoose.model('Brand', brandSchema)
+export const Supplier = mongoose.model('Supplier', supplierSchema)
