@@ -2,6 +2,9 @@ import mongoose from 'mongoose'
 import * as XLSX from 'xlsx'
 import Product from '../models/Product.js'
 import BranchStock from '../models/BranchStock.js'
+import { Category, Brand, HealthConcern } from '../models/Catalog.js'
+import { normalizeVariants, parseDate } from '../utils/productVariants.js'
+import { getPagination, buildPaginationMeta, escapeRegex } from '../utils/pagination.js'
 
 /**
  * Generate sequential unique productId like PRD-1001, PRD-1002...
@@ -19,42 +22,87 @@ async function getNextProductNumber() {
   return maxNum + 1
 }
 
-function normalizeVariants(raw) {
-  if (!raw) return []
-  if (Array.isArray(raw)) {
-    return raw.map((v, idx) => ({
-      id: v.id || `var-${Date.now()}-${idx}`,
-      packSize: String(v.packSize || '').trim(),
-      sku: String(v.sku || '').trim(),
-      oldPrice: Number(v.oldPrice) || 0,
-      price: Number(v.price) || 0,
-      stock: Number(v.stock) || 0,
-    }))
-  }
-  if (typeof raw === 'string' && raw.trim()) {
+/** ["hc-1001", "HC-1002"] or "HC-1001,HC-1002" → unique upper-case ids */
+function normalizeHealthConcerns(raw) {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : []
+  return [
+    ...new Set(
+      list
+        .map((v) => (typeof v === 'object' && v ? v.healthConcernId : v))
+        .map((v) => String(v || '').trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  ]
+}
+
+/** A product belongs to at most one Top Health Concern. */
+const MAX_HEALTH_CONCERNS = 1
+
+/** Read health concerns from a body, accepting common key spellings. */
+const pickHealthConcerns = (body = {}) =>
+  body.healthConcerns ?? body.healthConcernIds ?? body.healthConcern ?? undefined
+
+/**
+ * Resolve health concerns sent by any client into a clean list of ids (HC-1001 …).
+ * Each item may be: "HC-1001" | Mongo _id | a name ("Diabetes Care") |
+ *                   { healthConcernId } | { _id } | { name, image }
+ * - Unknown ids → error (so typos are not silently dropped).
+ * - Unknown names → the health concern is created automatically.
+ * Returns { ids } or { error }.
+ */
+async function resolveHealthConcerns(raw) {
+  let list = raw
+  if (typeof raw === 'string') {
     try {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) return normalizeVariants(parsed)
+      list = JSON.parse(raw)
     } catch {
-      // Support semicolon separated format: "10 Tabs|SKU-1|120|100|50"
-      return raw
-        .split(';')
-        .map((part, idx) => {
-          const [packSize, sku, oldPrice, price, stock] = part.split('|').map((s) => s?.trim())
-          if (!packSize) return null
-          return {
-            id: `var-${Date.now()}-${idx}`,
-            packSize,
-            sku: sku || '',
-            oldPrice: Number(oldPrice) || 0,
-            price: Number(price) || 0,
-            stock: Number(stock) || 0,
-          }
-        })
-        .filter(Boolean)
+      list = raw.split(',')
     }
   }
-  return []
+  if (!Array.isArray(list)) list = list ? [list] : []
+
+  // A product can belong to only ONE health concern — check before creating anything
+  const distinct = new Set(
+    list
+      .map((item) => (item && typeof item === 'object' ? item.healthConcernId || item._id || item.name : item))
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean),
+  )
+  if (distinct.size > MAX_HEALTH_CONCERNS) {
+    return { error: `Only ${MAX_HEALTH_CONCERNS} health concern can be selected per product` }
+  }
+
+  const ids = []
+  for (const item of list) {
+    const obj = item && typeof item === 'object' ? item : null
+    const value = String(obj ? obj.healthConcernId || obj._id || obj.name || '' : item || '').trim()
+    if (!value) continue
+
+    let doc = null
+    if (/^HC-\d+$/i.test(value)) {
+      doc = await HealthConcern.findOne({ healthConcernId: value.toUpperCase() })
+      if (!doc) return { error: `Health concern not found: ${value.toUpperCase()}` }
+    } else if (/^[a-f\d]{24}$/i.test(value)) {
+      doc = await HealthConcern.findById(value)
+      if (!doc) return { error: `Health concern not found: ${value}` }
+    } else {
+      doc = await HealthConcern.findOne({ name: new RegExp(`^${escapeRegex(value)}$`, 'i') })
+      if (doc && obj?.image && !doc.image) {
+        // existing concern without a picture → use the uploaded one
+        doc.image = obj.image
+        await doc.save()
+      }
+      if (!doc) {
+        doc = await HealthConcern.create({
+          name: value,
+          slug: value.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^\w-]+/g, ''),
+          image: obj?.image || '',
+        })
+      }
+    }
+    if (!ids.includes(doc.healthConcernId)) ids.push(doc.healthConcernId)
+  }
+  return { ids }
 }
 
 function normalizeFlags(raw) {
@@ -131,31 +179,245 @@ function normalizeProductPayload(row, generatedId) {
       quantity,
       productType: String(row.productType || 'Direct').trim(),
       preorder: row.preorder === 'Yes' ? 'Yes' : 'No',
+      expiryDate: parseDate(row.expiryDate),
       status: row.status === 'Inactive' ? 'Inactive' : 'Active',
       image: imagesArr[0] || '/images/med-tablets.jpg',
       images: imagesArr,
       flags: normalizeFlags(row.flags),
-      variants: normalizeVariants(row.variants),
+      healthConcerns: normalizeHealthConcerns(row.healthConcerns),
+      variants: normalizeVariants(row.variants, generatedId),
       description: String(row.description || '').trim(),
     },
   }
 }
 
+const PRODUCT_SORTS = {
+  newest: { createdAt: -1, _id: -1 },
+  oldest: { createdAt: 1, _id: 1 },
+  price_asc: { newPrice: 1, _id: 1 },
+  price_desc: { newPrice: -1, _id: -1 },
+  name_asc: { name: 1, _id: 1 },
+  name_desc: { name: -1, _id: -1 },
+  stock_asc: { quantity: 1, _id: 1 },
+  stock_desc: { quantity: -1, _id: -1 },
+}
+
+const EXACT_FILTERS = [
+  'category',
+  'subCategory',
+  'childCategory',
+  'brand',
+  'supplier',
+  'productType',
+  'status',
+]
+
+/** Build a Mongo filter from query params (shared by list + stats). */
+function buildProductFilter(query = {}) {
+  const filter = {}
+
+  EXACT_FILTERS.forEach((key) => {
+    const value = String(query[key] ?? '').trim()
+    if (value && value !== 'all') filter[key] = value
+  })
+
+  const search = String(query.search ?? query.q ?? '').trim()
+  if (search) {
+    const rx = { $regex: escapeRegex(search), $options: 'i' }
+    filter.$or = [
+      { name: rx },
+      { genericName: rx },
+      { productId: rx },
+      { brand: rx },
+      { sku: rx },
+      { 'variants.variantId': rx },
+      { 'variants.sku': rx },
+    ]
+  }
+
+  // ?flag=trending or ?flag=trending,offer  → products having ALL those display flags
+  String(query.flag ?? query.flags ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter((f) => /^[a-zA-Z0-9_]+$/.test(f))
+    .forEach((f) => {
+      filter[`flags.${f}`] = true
+    })
+
+  const minPrice = Number(query.minPrice)
+  const maxPrice = Number(query.maxPrice)
+  if (query.minPrice !== undefined && Number.isFinite(minPrice)) {
+    filter.newPrice = { ...(filter.newPrice || {}), $gte: minPrice }
+  }
+  if (query.maxPrice !== undefined && Number.isFinite(maxPrice)) {
+    filter.newPrice = { ...(filter.newPrice || {}), $lte: maxPrice }
+  }
+
+  // ?healthConcern=HC-1001 (or several, comma separated → products in ANY of them)
+  const concerns = normalizeHealthConcerns(String(query.healthConcern ?? ''))
+  if (concerns.length > 0) filter.healthConcerns = { $in: concerns }
+
+  if (query.inStock === 'true') filter.quantity = { $gt: 0 }
+  if (query.inStock === 'false') filter.quantity = { $lte: 0 }
+
+  return filter
+}
+
+/**
+ * GET /api/products
+ * Paginated product list — used by SuperAdmin, website and mobile app.
+ *
+ * Query params (all optional):
+ *   page=1  limit=12 (max 100)
+ *   search | q            name / generic / productId / brand / sku / variantId
+ *   category subCategory childCategory brand supplier productType status
+ *   flag=trending,offer   minPrice  maxPrice  inStock=true|false
+ *   sort=newest|oldest|price_asc|price_desc|name_asc|name_desc|stock_asc|stock_desc
+ *   includeStats=true     adds catalog totals (total / active / inactive / totalStock)
+ */
+/** One paginated page of products for a query (shared by list endpoints). */
+async function findProductPage(query, extraFilter = {}, projection = null) {
+  const { page, limit, skip } = getPagination(query)
+  const sortKey = PRODUCT_SORTS[query.sort] ? query.sort : 'newest'
+  // extraFilter (set by the route, e.g. the brand from the URL) always wins over query params
+  const filter = { ...buildProductFilter(query), ...extraFilter }
+  const [items, totalItems] = await Promise.all([
+    Product.find(filter, projection).sort(PRODUCT_SORTS[sortKey]).skip(skip).limit(limit).lean(),
+    Product.countDocuments(filter),
+  ])
+  return {
+    items,
+    sortKey,
+    pagination: buildPaginationMeta({ page, limit, totalItems }),
+  }
+}
+
 export async function getProducts(req, res, next) {
   try {
-    const { category, brand, search } = req.query
-    const filter = {}
-    if (category) filter.category = category
-    if (brand) filter.brand = brand
-    if (search) {
-      filter.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { genericName: { $regex: search, $options: 'i' } },
-        { productId: { $regex: search, $options: 'i' } },
-      ]
+    const [{ items, sortKey, pagination }, statsAgg] = await Promise.all([
+      findProductPage(req.query),
+      req.query.includeStats === 'true'
+        ? Product.aggregate([
+            {
+              $group: {
+                _id: null,
+                total: { $sum: 1 },
+                active: { $sum: { $cond: [{ $eq: ['$status', 'Active'] }, 1, 0] } },
+                totalStock: { $sum: { $ifNull: ['$quantity', 0] } },
+              },
+            },
+          ])
+        : null,
+    ])
+
+    const response = {
+      success: true,
+      count: items.length,
+      data: items,
+      pagination,
+      sort: sortKey,
     }
-    const products = await Product.find(filter).sort({ createdAt: -1 })
-    res.json({ success: true, count: products.length, data: products })
+
+    if (statsAgg) {
+      const st = statsAgg[0] || { total: 0, active: 0, totalStock: 0 }
+      response.stats = {
+        total: st.total,
+        active: st.active,
+        inactive: st.total - st.active,
+        totalStock: st.totalStock,
+      }
+    }
+
+    res.json(response)
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * GET /api/products/category/:categoryId
+ * All products of one category. :categoryId = CAT-1001 (or the category's Mongo _id).
+ * Supports the same query params as GET /api/products (page, limit, search, sort, status, …).
+ */
+export async function getProductsByCategory(req, res, next) {
+  try {
+    const { categoryId } = req.params
+    const lookup = mongoose.Types.ObjectId.isValid(categoryId)
+      ? { _id: categoryId }
+      : { categoryId: String(categoryId).trim().toUpperCase() }
+
+    const category = await Category.findOne(lookup).lean()
+    if (!category) {
+      return res.status(404).json({ success: false, message: 'Category not found' })
+    }
+
+    const { items, sortKey, pagination } = await findProductPage({
+      ...req.query,
+      category: category.name, // the URL decides the category, not the query string
+    })
+
+    res.json({
+      success: true,
+      data: items,
+      pagination,
+      sort: sortKey,
+    })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/** Case-insensitive exact match, e.g. "Beximco Pharma" also matches "beximco pharma" */
+const exactName = (name = '') => ({ $regex: `^${escapeRegex(name)}$`, $options: 'i' })
+
+/**
+ * GET /api/products/brand/:brandId
+ * All products of one brand (paginated). :brandId = BRD-1001 (or the brand's Mongo _id).
+ * Supports the same query params as GET /api/products:
+ *   page, limit, search, sort, status, category, subCategory, flag, minPrice, maxPrice, inStock …
+ */
+export async function getProductsByBrand(req, res, next) {
+  try {
+    const brand = await Brand.findOne(Brand.idLookup(req.params.brandId)).lean()
+    if (!brand) {
+      return res.status(404).json({ success: false, message: 'Brand not found' })
+    }
+
+    const { items, sortKey, pagination } = await findProductPage(
+      req.query,
+      { brand: exactName(brand.name) }, // the URL decides the brand, not the query string
+      { variants: 0 }, // brand listing returns products without their variants
+    )
+
+    res.json({ success: true, data: items, pagination, sort: sortKey })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * GET /api/products/health-concern/:healthConcernId
+ * All products of one Top Health Concern. :healthConcernId = HC-1001 (or Mongo _id).
+ * Same query params as GET /api/products (page, limit, search, sort, status, …).
+ */
+export async function getProductsByHealthConcern(req, res, next) {
+  try {
+    const { healthConcernId } = req.params
+    const lookup = mongoose.Types.ObjectId.isValid(healthConcernId)
+      ? { _id: healthConcernId }
+      : { healthConcernId: String(healthConcernId).trim().toUpperCase() }
+
+    const concern = await HealthConcern.findOne(lookup).lean()
+    if (!concern) {
+      return res.status(404).json({ success: false, message: 'Health concern not found' })
+    }
+
+    const { items, sortKey, pagination } = await findProductPage({
+      ...req.query,
+      healthConcern: concern.healthConcernId, // the URL decides, not the query string
+    })
+
+    res.json({ success: true, data: items, pagination, sort: sortKey })
   } catch (error) {
     next(error)
   }
@@ -182,7 +444,11 @@ export async function createProduct(req, res, next) {
   try {
     const nextNum = await getNextProductNumber()
     const productId = `PRD-${nextNum}`
-    const checked = normalizeProductPayload(req.body, productId)
+    const resolved = await resolveHealthConcerns(pickHealthConcerns(req.body))
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error })
+    }
+    const checked = normalizeProductPayload({ ...req.body, healthConcerns: resolved.ids }, productId)
     if (!checked.valid) {
       return res.status(400).json({ success: false, message: checked.reason })
     }
@@ -225,7 +491,12 @@ export async function bulkImportProducts(req, res, next) {
       const rawRow = rows[i]
       const rowNumber = rawRow.rowNumber || i + 1
       const candidateId = `PRD-${nextNum}`
-      const checked = normalizeProductPayload(rawRow, candidateId)
+      const resolved = await resolveHealthConcerns(pickHealthConcerns(rawRow))
+      if (resolved.error) {
+        failed.push({ rowNumber, data: rawRow, reason: resolved.error })
+        continue
+      }
+      const checked = normalizeProductPayload({ ...rawRow, healthConcerns: resolved.ids }, candidateId)
 
       if (!checked.valid) {
         failed.push({ rowNumber, data: rawRow, reason: checked.reason })
@@ -260,14 +531,54 @@ export async function bulkImportProducts(req, res, next) {
 
 export async function updateProduct(req, res, next) {
   try {
-    const product = await Product.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
-    })
-    if (!product) {
+    const existing = await Product.findById(req.params.id)
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'Product not found' })
     }
+
+    // productId / _id are immutable; never let the client overwrite them
+    const { _id, productId, createdAt, updatedAt, __v, healthConcernIds, healthConcern, ...update } =
+      req.body
+
+    if (update.variants !== undefined) {
+      update.variants = normalizeVariants(update.variants, existing.productId)
+    }
+    const rawConcerns = pickHealthConcerns(req.body)
+    if (rawConcerns !== undefined) {
+      const resolved = await resolveHealthConcerns(rawConcerns)
+      if (resolved.error) {
+        return res.status(400).json({ success: false, message: resolved.error })
+      }
+      update.healthConcerns = resolved.ids
+    }
+    if (update.newPrice !== undefined) {
+      update.sellingPrice = Number(update.newPrice) || 0
+    }
+    if (update.expiryDate !== undefined) {
+      update.expiryDate = parseDate(update.expiryDate)
+    }
+
+    existing.set(update)
+    const product = await existing.save()
     res.json({ success: true, data: product })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * GET /api/products/variants/:variantId
+ * Find a single variant (and its parent product) by its unique variant id, e.g. PRD-1001-V02
+ */
+export async function getProductByVariantId(req, res, next) {
+  try {
+    const variantId = String(req.params.variantId || '').trim().toUpperCase()
+    const product = await Product.findOne({ 'variants.variantId': variantId })
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Variant not found' })
+    }
+    const variant = product.variants.find((v) => v.variantId === variantId)
+    res.json({ success: true, data: { product, variant } })
   } catch (error) {
     next(error)
   }
@@ -357,5 +668,21 @@ export async function transferStock(req, res, next) {
     res.json({ success: true, message: 'Stock transferred', data: { source, dest } })
   } catch (error) {
     next(error)
+  }
+}
+
+/**
+ * Startup task: give a variantId (PRD-1001-V01 …) to variants of products saved
+ * before variant ids existed. Saving runs the model hook that assigns the ids.
+ */
+export async function syncProductVariantIds() {
+  const products = await Product.find({
+    variants: { $elemMatch: { $or: [{ variantId: { $exists: false } }, { variantId: null }, { variantId: '' }] } },
+  })
+  for (const product of products) {
+    await product.save()
+  }
+  if (products.length > 0) {
+    console.log(`Assigned variant ids on ${products.length} existing products`)
   }
 }

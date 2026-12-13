@@ -10,6 +10,10 @@ import {
   getBranchStock,
   adjustBranchStock,
   transferStock,
+  getProductByVariantId,
+  getProductsByCategory,
+  getProductsByHealthConcern,
+  getProductsByBrand,
 } from '../controllers/productController.js'
 import { protect, authorize, optionalProtect, resolveBranchScope } from '../middleware/authMiddleware.js'
 
@@ -27,6 +31,18 @@ router.delete('/:id', optionalProtect, deleteProduct)
 router.get('/stock', protect, resolveBranchScope, getBranchStock)
 router.post('/stock/adjust', protect, resolveBranchScope, adjustBranchStock)
 router.post('/stock/transfer', protect, authorize('superadmin'), transferStock)
+
+// Products of one category (paginated) — :categoryId = CAT-1001 or Mongo _id
+router.get('/category/:categoryId', optionalProtect, getProductsByCategory)
+
+// Products of one brand (paginated) — :brandId = BRD-1001 or Mongo _id
+router.get('/brand/:brandId', optionalProtect, getProductsByBrand)
+
+// Products of one Top Health Concern (paginated) — :healthConcernId = HC-1001 or Mongo _id
+router.get('/health-concern/:healthConcernId', optionalProtect, getProductsByHealthConcern)
+
+// Variant lookup by unique variant id (e.g. PRD-1001-V02)
+router.get('/variants/:variantId', optionalProtect, getProductByVariantId)
 
 // Single Product Details (by MongoDB _id or PRD-XXXX)
 router.get('/:id', optionalProtect, getProductById)

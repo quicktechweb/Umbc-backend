@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import autoIdPlugin from './plugins/autoId.js'
 
 const categorySchema = new mongoose.Schema(
   {
@@ -11,6 +12,9 @@ const categorySchema = new mongoose.Schema(
   { timestamps: true },
 )
 
+// categoryId: CAT-1001, CAT-1002 … (auto-generated)
+categorySchema.plugin(autoIdPlugin, { field: 'categoryId', prefix: 'CAT-', sequence: 'category' })
+
 const subCategorySchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
@@ -21,6 +25,8 @@ const subCategorySchema = new mongoose.Schema(
   { timestamps: true },
 )
 subCategorySchema.index({ categoryName: 1, name: 1 }, { unique: true })
+// subCategoryId: SUB-1001, SUB-1002 … (auto-generated)
+subCategorySchema.plugin(autoIdPlugin, { field: 'subCategoryId', prefix: 'SUB-', sequence: 'subCategory' })
 
 const childCategorySchema = new mongoose.Schema(
   {
@@ -36,6 +42,12 @@ childCategorySchema.index(
   { categoryName: 1, subCategoryName: 1, name: 1 },
   { unique: true },
 )
+// childCategoryId: CHD-1001, CHD-1002 … (auto-generated)
+childCategorySchema.plugin(autoIdPlugin, {
+  field: 'childCategoryId',
+  prefix: 'CHD-',
+  sequence: 'childCategory',
+})
 
 const brandSchema = new mongoose.Schema(
   {
@@ -49,6 +61,9 @@ const brandSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
+// brandId: BRD-1001, BRD-1002 … (auto-generated)
+brandSchema.plugin(autoIdPlugin, { field: 'brandId', prefix: 'BRD-', sequence: 'brand' })
+
 const supplierSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
@@ -60,7 +75,38 @@ const supplierSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
+// Medicine / packaging type used by product variants (Carton, Box, Strip …)
+const medicineTypeSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+
+// Top Health Concerns (Diabetes, Heart Care, Skin Care …) — shown like tags on products
+const healthConcernSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, unique: true, trim: true },
+    slug: { type: String, default: '', trim: true },
+    image: { type: String, default: '' },
+    status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+  },
+  { timestamps: true },
+)
+
+// healthConcernId: HC-1001, HC-1002 … (auto-generated)
+healthConcernSchema.plugin(autoIdPlugin, {
+  field: 'healthConcernId',
+  prefix: 'HC-',
+  sequence: 'healthConcern',
+})
+
+export const DEFAULT_MEDICINE_TYPES = ['Carton', 'Box', 'Strip']
+
 export const Category = mongoose.model('Category', categorySchema)
+export const MedicineType = mongoose.model('MedicineType', medicineTypeSchema)
+export const HealthConcern = mongoose.model('HealthConcern', healthConcernSchema)
 export const SubCategory = mongoose.model('SubCategory', subCategorySchema)
 export const ChildCategory = mongoose.model('ChildCategory', childCategorySchema)
 export const Brand = mongoose.model('Brand', brandSchema)

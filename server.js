@@ -14,6 +14,10 @@ import expenseRoutes from './routes/expenseRoutes.js'
 import investorRoutes from './routes/investorRoutes.js'
 import dashboardRoutes from './routes/dashboardRoutes.js'
 import catalogRoutes from './routes/catalogRoutes.js'
+import customerRoutes from './routes/customerRoutes.js'
+import settingsRoutes from './routes/settingsRoutes.js'
+import { syncProductVariantIds } from './controllers/productController.js'
+import { seedDefaultMedicineTypes, syncCatalogIds } from './controllers/catalogController.js'
 
 dotenv.config()
 
@@ -74,11 +78,22 @@ app.use('/api/expenses', expenseRoutes)
 app.use('/api/investors', investorRoutes)
 app.use('/api/dashboard', dashboardRoutes)
 app.use('/api/catalog', catalogRoutes)
+app.use('/api/customers', customerRoutes) // mobile app sign-up / login
+app.use('/api/settings', settingsRoutes) // delivery zones, VAT
 
 app.use(notFound)
 app.use(errorHandler)
 
-connectDB().then(() => {
+connectDB().then(async () => {
+  await seedDefaultMedicineTypes().catch((err) =>
+    console.error('Medicine type seed failed:', err.message),
+  )
+  await syncCatalogIds().catch((err) =>
+    console.error('Catalog id sync failed:', err.message),
+  )
+  await syncProductVariantIds().catch((err) =>
+    console.error('Variant id sync failed:', err.message),
+  )
   app.listen(PORT, () => {
     console.log(`UMBC Backend running on http://localhost:${PORT}`)
   })

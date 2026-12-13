@@ -1,0 +1,417 @@
+{
+  "info": {
+    "name": "UMBC App — Customer Orders",
+    "description": "Checkout & order APIs for the mobile app.\n\n1. Run \"Login\" first — the token is saved automatically into {{token}}.\n2. Every other request uses Bearer {{token}} (collection Authorization).\n3. \"Place Order\" saves the new order id into {{orderId}}.\n\nAll prices, delivery charges (Settings › Charges & Fees zones), VAT and totals are calculated by the server.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:5000/api/customers"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "orderId",
+      "value": "ORD-100001"
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Login (saves token)",
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"identifier\": \"01712345678\",\n  \"password\": \"your-password\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "login"
+          ]
+        },
+        "description": "identifier = phone OR email. On success the token is stored in the collection variable {{token}}."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Logged in', () => pm.expect(j.success).to.eql(true));",
+              "if (j.token) { pm.collectionVariables.set('token', j.token); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Checkout Options",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/orders/options?district=Dhaka&subtotal=1389.70",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "options"
+          ],
+          "query": [
+            {
+              "key": "district",
+              "value": "Dhaka",
+              "description": "optional — default: profile district"
+            },
+            {
+              "key": "subtotal",
+              "value": "1389.70",
+              "description": "optional — for free delivery check"
+            }
+          ]
+        },
+        "description": "Delivery options (standard / express with zone charge), payment methods, payment statuses and VAT."
+      }
+    },
+    {
+      "name": "2. Preview — Cost Breakdown (JSON)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"PRD-1001\",\n      \"variantId\": \"PRD-1001-V01\",\n      \"quantity\": 2\n    },\n    {\n      \"productId\": \"PRD-1002\",\n      \"variantId\": \"PRD-1002-V01\",\n      \"quantity\": 2\n    }\n  ],\n  \"deliveryOption\": \"standard\",\n  \"paymentMethod\": \"cash_on_delivery\",\n  \"deliveryAddress\": {\n    \"recipientName\": \"Tanvir Rahman\",\n    \"phone\": \"01712345678\",\n    \"district\": \"Dhaka\",\n    \"area\": \"Gulshan 2\",\n    \"streetAddress\": \"House 45, Road 11, Block C\",\n    \"zipCode\": \"1212\",\n    \"organizationName\": \"Medix Pharma Retail Ltd.\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders/preview",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "preview"
+          ]
+        },
+        "description": "Same body as Place Order. Nothing is saved and stock is not touched."
+      }
+    },
+    {
+      "name": "3. Place Order (form-data)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "items[0][productId]",
+              "value": "PRD-1001",
+              "type": "text"
+            },
+            {
+              "key": "items[0][variantId]",
+              "value": "PRD-1001-V01",
+              "type": "text",
+              "description": "required when the product has more than one variant"
+            },
+            {
+              "key": "items[0][quantity]",
+              "value": "2",
+              "type": "text"
+            },
+            {
+              "key": "items[1][productId]",
+              "value": "PRD-1002",
+              "type": "text"
+            },
+            {
+              "key": "items[1][variantId]",
+              "value": "PRD-1002-V01",
+              "type": "text"
+            },
+            {
+              "key": "items[1][quantity]",
+              "value": "2",
+              "type": "text"
+            },
+            {
+              "key": "deliveryOption",
+              "value": "standard",
+              "type": "text",
+              "description": "standard | express"
+            },
+            {
+              "key": "paymentMethod",
+              "value": "cash_on_delivery",
+              "type": "text",
+              "description": "cash_on_delivery | pharma_credit | mobile_banking | bank_transfer"
+            },
+            {
+              "key": "paymentProvider",
+              "value": "bKash",
+              "type": "text",
+              "description": "bKash | Nagad (mobile_banking only)",
+              "disabled": true
+            },
+            {
+              "key": "transactionId",
+              "value": "TRX9A8B7C",
+              "type": "text",
+              "description": "optional",
+              "disabled": true
+            },
+            {
+              "key": "paymentStatus",
+              "value": "Unpaid",
+              "type": "text",
+              "description": "Unpaid | Paid"
+            },
+            {
+              "key": "deliveryAddress[recipientName]",
+              "value": "Tanvir Rahman",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[phone]",
+              "value": "01712345678",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[district]",
+              "value": "Dhaka",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[area]",
+              "value": "Gulshan 2",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[streetAddress]",
+              "value": "House 45, Road 11, Block C",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[zipCode]",
+              "value": "1212",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryAddress[organizationName]",
+              "value": "Medix Pharma Retail Ltd.",
+              "type": "text",
+              "description": "optional — profile address is used when left out"
+            },
+            {
+              "key": "deliveryNotes",
+              "value": "Deliver between 10 AM - 4 PM at store front",
+              "type": "text",
+              "description": "optional, max 500 chars"
+            },
+            {
+              "key": "deliveryZone",
+              "value": "ZONE-1001",
+              "type": "text",
+              "description": "optional — zone id or name; picked from the address otherwise",
+              "disabled": true
+            },
+            {
+              "key": "expectedTotal",
+              "value": "0",
+              "type": "text",
+              "description": "optional — total shown in the app; 409 PRICE_CHANGED if different",
+              "disabled": true
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Order placed (201)', () => pm.response.to.have.status(201));",
+              "if (j.success && j.data) { pm.collectionVariables.set('orderId', j.data.orderId); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3b. Place Order (JSON)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"PRD-1001\",\n      \"variantId\": \"PRD-1001-V01\",\n      \"quantity\": 2\n    },\n    {\n      \"productId\": \"PRD-1002\",\n      \"variantId\": \"PRD-1002-V01\",\n      \"quantity\": 2\n    }\n  ],\n  \"deliveryOption\": \"express\",\n  \"paymentMethod\": \"mobile_banking\",\n  \"paymentProvider\": \"bKash\",\n  \"transactionId\": \"TRX9A8B7C\",\n  \"paymentStatus\": \"Paid\",\n  \"deliveryAddress\": {\n    \"recipientName\": \"Tanvir Rahman\",\n    \"phone\": \"01712345678\",\n    \"district\": \"Dhaka\",\n    \"area\": \"Gulshan 2\",\n    \"streetAddress\": \"House 45, Road 11, Block C\",\n    \"zipCode\": \"1212\",\n    \"organizationName\": \"Medix Pharma Retail Ltd.\"\n  },\n  \"deliveryNotes\": \"Deliver between 10 AM - 4 PM at store front\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Order placed (201)', () => pm.response.to.have.status(201));",
+              "if (j.success && j.data) { pm.collectionVariables.set('orderId', j.data.orderId); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3c. Place Order (cart product objects, JSON)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"items\": [\n    {\n      \"_id\": \"6b1e26acd64f612a57d1bce2\",\n      \"productId\": \"PRD-1002\",\n      \"name\": \"Pain & Fever\",\n      \"subTitle\": \"tablet\",\n      \"genericName\": \"Paracetamol\",\n      \"category\": \"Pain & Fever\",\n      \"brand\": \"Square\",\n      \"image\": \"https://i.ibb.co/B5Yngprq/images-51.jpg\",\n      \"variants\": [\n        {\n          \"variantId\": \"PRD-1002-V01\",\n          \"packSize\": \"420 cartoon\",\n          \"medicineType\": \"Carton\",\n          \"price\": 55,\n          \"minOrderQty\": 2\n        }\n      ],\n      \"cartQuantity\": 2\n    },\n    {\n      \"productId\": \"PRD-1001\",\n      \"name\": \"paracetamol 500mg\",\n      \"brand\": \"Beximco pharma\",\n      \"selectedVariant\": {\n        \"variantId\": \"PRD-1001-V02\",\n        \"packSize\": \"new strip\",\n        \"price\": 200\n      },\n      \"cartQuantity\": 1\n    }\n  ],\n  \"deliveryOption\": \"standard\",\n  \"paymentMethod\": \"cash_on_delivery\",\n  \"paymentStatus\": \"Unpaid\",\n  \"deliveryAddress\": {\n    \"recipientName\": \"Tanvir Rahman\",\n    \"phone\": \"01712345678\",\n    \"district\": \"Dhaka\",\n    \"area\": \"Gulshan 2\",\n    \"streetAddress\": \"House 45, Road 11, Block C\",\n    \"zipCode\": \"1212\",\n    \"organizationName\": \"Medix Pharma Retail Ltd.\"\n  },\n  \"deliveryNotes\": \"Deliver between 10 AM - 4 PM at store front\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        },
+        "description": "Every cart card is one product object. The selected variant goes in variants (only that one) or selectedVariant, and the number the customer picked goes in cartQuantity (a product object's own \"quantity\" is its stock). Prices are always taken from the database."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Order placed (201)', () => pm.response.to.have.status(201));",
+              "if (j.success && j.data) { pm.collectionVariables.set('orderId', j.data.orderId); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. My Orders",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/orders?page=1&limit=12",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ],
+          "query": [
+            {
+              "key": "page",
+              "value": "1"
+            },
+            {
+              "key": "limit",
+              "value": "12"
+            },
+            {
+              "key": "status",
+              "value": "Pending",
+              "description": "Pending | Confirmed | Processing | Shipped | Delivered | Cancelled | all",
+              "disabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "5. Order Details",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/orders/{{orderId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "{{orderId}}"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -4,7 +4,12 @@ import {
   ChildCategory,
   Brand,
   Supplier,
+  MedicineType,
+  HealthConcern,
+  DEFAULT_MEDICINE_TYPES,
 } from '../models/Catalog.js'
+import mongoose from 'mongoose'
+import Product from '../models/Product.js'
 
 const toSlug = (text = '') =>
   text
@@ -16,19 +21,69 @@ const toSlug = (text = '') =>
 
 export async function getAllCatalog(req, res, next) {
   try {
-    const [categories, subCategories, childCategories, brands, suppliers] =
+    const [categories, subCategories, childCategories, brands, suppliers, medicineTypes, healthConcerns] =
       await Promise.all([
         Category.find().sort({ createdAt: -1 }),
         SubCategory.find().sort({ createdAt: -1 }),
         ChildCategory.find().sort({ createdAt: -1 }),
         Brand.find().sort({ createdAt: -1 }),
         Supplier.find().sort({ createdAt: -1 }),
+        MedicineType.find().sort({ createdAt: 1 }),
+        HealthConcern.find().sort({ createdAt: 1 }),
       ])
 
     res.json({
       success: true,
-      data: { categories, subCategories, childCategories, brands, suppliers },
+      data: {
+        categories: await withProductCounts(categories),
+        subCategories,
+        childCategories,
+        brands,
+        suppliers,
+        medicineTypes,
+        healthConcerns: await withHealthConcernCounts(healthConcerns),
+      },
     })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * Attach `productCount` (number of products in that category) to each category.
+ * One aggregate query for the whole list — no N+1 queries.
+ */
+async function withProductCounts(categories = []) {
+  const list = categories.map((c) => (typeof c.toObject === 'function' ? c.toObject() : c))
+  if (list.length === 0) return list
+  const counts = await Product.aggregate([
+    { $match: { category: { $in: list.map((c) => c.name) } } },
+    { $group: { _id: '$category', count: { $sum: 1 } } },
+  ])
+  const byName = new Map(counts.map((r) => [r._id, r.count]))
+  return list.map((c) => ({ ...c, productCount: byName.get(c.name) || 0 }))
+}
+
+const categoryLookup = (id) => Category.idLookup(id)
+
+/**
+ * Startup task: sync every id counter with existing ids and give an id to
+ * documents created before auto ids existed (oldest first).
+ */
+export async function syncCatalogIds() {
+  const models = { Category, SubCategory, ChildCategory, Brand, HealthConcern }
+  for (const [name, Model] of Object.entries(models)) {
+    const assigned = await Model.syncAutoIds()
+    if (assigned > 0) console.log(`Assigned auto ids to ${assigned} existing ${name} documents`)
+  }
+}
+
+export async function getCategoryById(req, res, next) {
+  try {
+    const doc = await Category.findOne(categoryLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'Category not found' })
+    const [data] = await withProductCounts([doc])
+    res.json({ success: true, data })
   } catch (error) {
     next(error)
   }
@@ -36,7 +91,7 @@ export async function getAllCatalog(req, res, next) {
 
 export async function getCategories(req, res, next) {
   try {
-    const categories = await Category.find().sort({ createdAt: -1 })
+    const categories = await withProductCounts(await Category.find().sort({ createdAt: -1 }))
     res.json({ success: true, count: categories.length, data: categories })
   } catch (error) {
     next(error)
@@ -87,7 +142,7 @@ export async function createCategory(req, res, next) {
   try {
     const name = String(req.body.name || req.body.categoryName || '').trim()
     if (!name) return res.status(400).json({ success: false, message: 'Category name is required' })
-    const existing = await Category.findOne({ name: new RegExp(`^${name}$`, 'i') })
+    const existing = await Category.findOne({ name: new RegExp(`^${escapeRegex(name)}$`, "i") })
     if (existing) return res.json({ success: true, data: existing })
     const doc = await Category.create({
       name,
@@ -113,7 +168,10 @@ export async function updateCategory(req, res, next) {
         ? { image: req.body.image ?? req.body.categoryImg }
         : {}),
     }
-    const doc = await Category.findByIdAndUpdate(req.params.id, update, { new: true })
+    const doc = await Category.findOneAndUpdate(categoryLookup(req.params.id), update, {
+      new: true,
+      runValidators: true,
+    })
     if (!doc) return res.status(404).json({ success: false, message: 'Category not found' })
     res.json({ success: true, data: doc })
   } catch (error) {
@@ -123,8 +181,9 @@ export async function updateCategory(req, res, next) {
 
 export async function deleteCategory(req, res, next) {
   try {
-    await Category.findByIdAndDelete(req.params.id)
-    res.json({ success: true, message: 'Category deleted' })
+    const doc = await Category.findOneAndDelete(categoryLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'Category not found' })
+    res.json({ success: true, message: 'Category deleted', data: { categoryId: doc.categoryId } })
   } catch (error) {
     next(error)
   }
@@ -142,7 +201,7 @@ export async function createSubCategory(req, res, next) {
     }
     const existing = await SubCategory.findOne({
       categoryName,
-      name: new RegExp(`^${name}$`, 'i'),
+      name: new RegExp(`^${escapeRegex(name)}$`, "i"),
     })
     if (existing) return res.json({ success: true, data: existing })
     const doc = await SubCategory.create({
@@ -167,7 +226,10 @@ export async function updateSubCategory(req, res, next) {
         ? { image: req.body.image ?? req.body.subcategoryImg }
         : {}),
     }
-    const doc = await SubCategory.findByIdAndUpdate(req.params.id, update, { new: true })
+    const doc = await SubCategory.findOneAndUpdate(SubCategory.idLookup(req.params.id), update, {
+      new: true,
+      runValidators: true,
+    })
     if (!doc) return res.status(404).json({ success: false, message: 'SubCategory not found' })
     res.json({ success: true, data: doc })
   } catch (error) {
@@ -177,8 +239,9 @@ export async function updateSubCategory(req, res, next) {
 
 export async function deleteSubCategory(req, res, next) {
   try {
-    await SubCategory.findByIdAndDelete(req.params.id)
-    res.json({ success: true, message: 'SubCategory deleted' })
+    const doc = await SubCategory.findOneAndDelete(SubCategory.idLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'SubCategory not found' })
+    res.json({ success: true, message: 'SubCategory deleted', data: { subCategoryId: doc.subCategoryId } })
   } catch (error) {
     next(error)
   }
@@ -198,7 +261,7 @@ export async function createChildCategory(req, res, next) {
     const existing = await ChildCategory.findOne({
       categoryName,
       subCategoryName,
-      name: new RegExp(`^${name}$`, 'i'),
+      name: new RegExp(`^${escapeRegex(name)}$`, "i"),
     })
     if (existing) return res.json({ success: true, data: existing })
     const doc = await ChildCategory.create({
@@ -226,7 +289,10 @@ export async function updateChildCategory(req, res, next) {
         ? { image: req.body.image ?? req.body.childCategoryImg }
         : {}),
     }
-    const doc = await ChildCategory.findByIdAndUpdate(req.params.id, update, { new: true })
+    const doc = await ChildCategory.findOneAndUpdate(ChildCategory.idLookup(req.params.id), update, {
+      new: true,
+      runValidators: true,
+    })
     if (!doc) return res.status(404).json({ success: false, message: 'ChildCategory not found' })
     res.json({ success: true, data: doc })
   } catch (error) {
@@ -236,8 +302,9 @@ export async function updateChildCategory(req, res, next) {
 
 export async function deleteChildCategory(req, res, next) {
   try {
-    await ChildCategory.findByIdAndDelete(req.params.id)
-    res.json({ success: true, message: 'ChildCategory deleted' })
+    const doc = await ChildCategory.findOneAndDelete(ChildCategory.idLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'ChildCategory not found' })
+    res.json({ success: true, message: 'ChildCategory deleted', data: { childCategoryId: doc.childCategoryId } })
   } catch (error) {
     next(error)
   }
@@ -247,7 +314,7 @@ export async function createBrand(req, res, next) {
   try {
     const name = String(req.body.name || req.body.brandName || '').trim()
     if (!name) return res.status(400).json({ success: false, message: 'Brand name is required' })
-    const existing = await Brand.findOne({ name: new RegExp(`^${name}$`, 'i') })
+    const existing = await Brand.findOne({ name: new RegExp(`^${escapeRegex(name)}$`, "i") })
     if (existing) return res.json({ success: true, data: existing })
     const doc = await Brand.create({
       name,
@@ -275,7 +342,10 @@ export async function updateBrand(req, res, next) {
         ? { image: req.body.image ?? req.body.brandImg }
         : {}),
     }
-    const doc = await Brand.findByIdAndUpdate(req.params.id, update, { new: true })
+    const doc = await Brand.findOneAndUpdate(Brand.idLookup(req.params.id), update, {
+      new: true,
+      runValidators: true,
+    })
     if (!doc) return res.status(404).json({ success: false, message: 'Brand not found' })
     res.json({ success: true, data: doc })
   } catch (error) {
@@ -285,8 +355,9 @@ export async function updateBrand(req, res, next) {
 
 export async function deleteBrand(req, res, next) {
   try {
-    await Brand.findByIdAndDelete(req.params.id)
-    res.json({ success: true, message: 'Brand deleted' })
+    const doc = await Brand.findOneAndDelete(Brand.idLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'Brand not found' })
+    res.json({ success: true, message: 'Brand deleted', data: { brandId: doc.brandId } })
   } catch (error) {
     next(error)
   }
@@ -296,7 +367,7 @@ export async function createSupplier(req, res, next) {
   try {
     const name = String(req.body.name || '').trim()
     if (!name) return res.status(400).json({ success: false, message: 'Supplier name is required' })
-    const existing = await Supplier.findOne({ name: new RegExp(`^${name}$`, 'i') })
+    const existing = await Supplier.findOne({ name: new RegExp(`^${escapeRegex(name)}$`, "i") })
     if (existing) return res.json({ success: true, data: existing })
     const doc = await Supplier.create({
       name,
@@ -305,6 +376,167 @@ export async function createSupplier(req, res, next) {
       address: req.body.address || '',
     })
     res.status(201).json({ success: true, data: doc })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/* ───────────── Medicine Types (variant packaging) ───────────── */
+
+const escapeRegex = (text = '') => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Seed default types (Carton, Box, Strip) once, when the collection is empty. */
+export async function seedDefaultMedicineTypes() {
+  const count = await MedicineType.estimatedDocumentCount()
+  if (count === 0) {
+    await MedicineType.insertMany(DEFAULT_MEDICINE_TYPES.map((name) => ({ name })), {
+      ordered: false,
+    }).catch(() => {})
+  }
+}
+
+export async function getMedicineTypes(req, res, next) {
+  try {
+    const filter = req.query.status ? { status: req.query.status } : {}
+    const types = await MedicineType.find(filter).sort({ createdAt: 1 })
+    res.json({ success: true, count: types.length, data: types })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function createMedicineType(req, res, next) {
+  try {
+    const name = String(req.body.name || '').trim()
+    if (!name) {
+      return res.status(400).json({ success: false, message: 'Medicine type name is required' })
+    }
+    const existing = await MedicineType.findOne({ name: new RegExp(`^${escapeRegex(name)}$`, 'i') })
+    if (existing) return res.json({ success: true, data: existing })
+    const doc = await MedicineType.create({ name, status: req.body.status || 'Active' })
+    res.status(201).json({ success: true, data: doc })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function updateMedicineType(req, res, next) {
+  try {
+    const update = {
+      ...(req.body.name ? { name: String(req.body.name).trim() } : {}),
+      ...(req.body.status ? { status: req.body.status } : {}),
+    }
+    const doc = await MedicineType.findByIdAndUpdate(req.params.id, update, {
+      new: true,
+      runValidators: true,
+    })
+    if (!doc) return res.status(404).json({ success: false, message: 'Medicine type not found' })
+    res.json({ success: true, data: doc })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function deleteMedicineType(req, res, next) {
+  try {
+    const doc = await MedicineType.findByIdAndDelete(req.params.id)
+    if (!doc) return res.status(404).json({ success: false, message: 'Medicine type not found' })
+    res.json({ success: true, message: 'Medicine type deleted' })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/* ───────────── Top Health Concerns ───────────── */
+
+const healthConcernLookup = (id) => HealthConcern.idLookup(id)
+
+/** Attach productCount to each health concern with a single aggregate query. */
+async function withHealthConcernCounts(concerns = []) {
+  const list = concerns.map((c) => (typeof c.toObject === 'function' ? c.toObject() : c))
+  if (list.length === 0) return list
+  const counts = await Product.aggregate([
+    { $match: { healthConcerns: { $in: list.map((c) => c.healthConcernId) } } },
+    { $unwind: '$healthConcerns' },
+    { $group: { _id: '$healthConcerns', count: { $sum: 1 } } },
+  ])
+  const byId = new Map(counts.map((r) => [r._id, r.count]))
+  return list.map((c) => ({ ...c, productCount: byId.get(c.healthConcernId) || 0 }))
+}
+
+export async function getHealthConcerns(req, res, next) {
+  try {
+    const filter = req.query.status ? { status: req.query.status } : {}
+    const docs = await HealthConcern.find(filter).sort({ createdAt: 1 })
+    const data = await withHealthConcernCounts(docs)
+    res.json({ success: true, count: data.length, data })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function getHealthConcernById(req, res, next) {
+  try {
+    const doc = await HealthConcern.findOne(healthConcernLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'Health concern not found' })
+    const [data] = await withHealthConcernCounts([doc])
+    res.json({ success: true, data })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function createHealthConcern(req, res, next) {
+  try {
+    const name = String(req.body.name || req.body.typeName || '').trim()
+    if (!name) {
+      return res.status(400).json({ success: false, message: 'Health concern name is required' })
+    }
+    const existing = await HealthConcern.findOne({
+      name: new RegExp(`^${escapeRegex(name)}$`, 'i'),
+    })
+    if (existing) return res.json({ success: true, data: existing })
+    const doc = await HealthConcern.create({
+      name,
+      slug: toSlug(name),
+      image: req.body.image || '',
+      status: req.body.status || 'Active',
+    })
+    res.status(201).json({ success: true, data: doc })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function updateHealthConcern(req, res, next) {
+  try {
+    const name = String(req.body.name || req.body.typeName || '').trim()
+    const update = {
+      ...(name ? { name, slug: toSlug(name) } : {}),
+      ...(req.body.image !== undefined ? { image: req.body.image } : {}),
+      ...(req.body.status ? { status: req.body.status } : {}),
+    }
+    const doc = await HealthConcern.findOneAndUpdate(healthConcernLookup(req.params.id), update, {
+      new: true,
+      runValidators: true,
+    })
+    if (!doc) return res.status(404).json({ success: false, message: 'Health concern not found' })
+    res.json({ success: true, data: doc })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export async function deleteHealthConcern(req, res, next) {
+  try {
+    const doc = await HealthConcern.findOneAndDelete(healthConcernLookup(req.params.id))
+    if (!doc) return res.status(404).json({ success: false, message: 'Health concern not found' })
+    // remove the deleted concern from every product that used it
+    await Product.updateMany(
+      { healthConcerns: doc.healthConcernId },
+      { $pull: { healthConcerns: doc.healthConcernId } },
+    )
+    res.json({ success: true, message: 'Health concern deleted', data: { healthConcernId: doc.healthConcernId } })
   } catch (error) {
     next(error)
   }
