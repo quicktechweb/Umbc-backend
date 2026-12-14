@@ -1,6 +1,6 @@
 {
   "info": {
-    "name": "UMBC App — Customer Orders",
+    "name": "UMBC App — Customer Orders & Notifications",
     "description": "Checkout & order APIs for the mobile app.\n\n1. Run \"Login\" first — the token is saved automatically into {{token}}.\n2. Every other request uses Bearer {{token}} (collection Authorization).\n3. \"Place Order\" saves the new order id into {{orderId}}.\n\nAll prices, delivery charges (Settings › Charges & Fees zones), VAT and totals are calculated by the server.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -412,6 +412,173 @@
           ]
         }
       }
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "Save device FCM token",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fcmToken\": \"PASTE-FCM-TOKEN-FROM-APP\",\n  \"platform\": \"android\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/fcm-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fcm-token"
+              ]
+            }
+          }
+        },
+        {
+          "name": "My notifications",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?page=1&limit=12",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "12"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Unread count",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/unread-count",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "unread-count"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Send test push",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/test",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "test"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Mark all read",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/read-all",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "read-all"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Mark one read",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/NOTIFICATION_ID/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "NOTIFICATION_ID",
+                "read"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete one",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/notifications/NOTIFICATION_ID",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "NOTIFICATION_ID"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Remove device token (logout)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fcmToken\": \"PASTE-FCM-TOKEN-FROM-APP\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/fcm-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "fcm-token"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

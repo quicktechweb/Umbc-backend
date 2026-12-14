@@ -48,6 +48,19 @@ const customerSchema = new mongoose.Schema(
     password: { type: String, required: true, minlength: 6, select: false },
     status: { type: String, enum: ['Active', 'Suspended'], default: 'Active' },
     lastLoginAt: { type: Date, default: null },
+    // Firebase Cloud Messaging device tokens (one per phone / browser) — never returned by the API
+    fcmTokens: {
+      type: [
+        {
+          _id: false,
+          token: { type: String, required: true },
+          platform: { type: String, enum: ['android', 'ios', 'web', 'unknown'], default: 'unknown' },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      select: false,
+    },
   },
   { timestamps: true },
 )

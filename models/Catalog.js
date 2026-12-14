@@ -64,16 +64,37 @@ const brandSchema = new mongoose.Schema(
 // brandId: BRD-1001, BRD-1002 … (auto-generated)
 brandSchema.plugin(autoIdPlugin, { field: 'brandId', prefix: 'BRD-', sequence: 'brand' })
 
+/**
+ * Supplier (medicine distributor / company).
+ * Balance fields are CALCULATED by the server (services/supplierLedger.js), never typed in:
+ *   dueBalance = openingBalance + totalPurchased − totalPaid
+ */
 const supplierSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
+    tradeName: { type: String, default: '', trim: true },
+    tradeLicenseNo: { type: String, default: '', trim: true },
+    contactPerson: { type: String, default: '', trim: true },
     phone: { type: String, default: '', trim: true },
     email: { type: String, default: '', trim: true },
     address: { type: String, default: '', trim: true },
+    note: { type: String, default: '', trim: true },
+    openingBalance: { type: Number, default: 0, min: 0 }, // due carried over from before
+    totalPurchased: { type: Number, default: 0 },
+    totalPaid: { type: Number, default: 0 },
+    dueBalance: { type: Number, default: 0 },
+    advanceBalance: { type: Number, default: 0 },
+    purchaseCount: { type: Number, default: 0 },
+    lastPurchaseAt: { type: Date, default: null },
+    lastPaymentAt: { type: Date, default: null },
     status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
   },
   { timestamps: true },
 )
+supplierSchema.index({ status: 1, createdAt: -1 })
+
+// supplierId: SUP-1001, SUP-1002 … (auto-generated)
+supplierSchema.plugin(autoIdPlugin, { field: 'supplierId', prefix: 'SUP-', sequence: 'supplier' })
 
 // Medicine / packaging type used by product variants (Carton, Box, Strip …)
 const medicineTypeSchema = new mongoose.Schema(

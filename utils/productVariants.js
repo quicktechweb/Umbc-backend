@@ -65,6 +65,8 @@ function cleanVariant(v = {}) {
     price: Math.max(0, Number(v.price) || 0),
     stock: Math.max(0, Number(v.stock) || 0),
     minOrderQty: Number.isFinite(minOrder) && minOrder >= 1 ? Math.floor(minOrder) : 1,
+    lowStockAlert: Math.max(0, Math.floor(Number(v.lowStockAlert) || 0)),
+    purchasePrice: Math.max(0, Math.round((Number(v.purchasePrice) || 0) * 100) / 100),
     expiryDate: parseDate(v.expiryDate),
   }
 }

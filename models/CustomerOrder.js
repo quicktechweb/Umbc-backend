@@ -71,6 +71,19 @@ const customerOrderSchema = new mongoose.Schema(
     },
     paymentStatus: { type: String, enum: ['Unpaid', 'Paid', 'Refunded'], default: 'Unpaid' },
     paidAt: { type: Date, default: null },
+    // Payment account the money was received into (Accounts › Payment Accounts).
+    // Empty = the default account of the payment method (Cash / bKash / Nagad / Bank).
+    paymentAccount: {
+      account: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentAccount', default: null },
+      name: { type: String, default: '' },
+    },
+    refund: {
+      amount: { type: Number, default: 0 },
+      account: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentAccount', default: null },
+      accountName: { type: String, default: '' },
+      at: { type: Date, default: null },
+      note: { type: String, default: '' },
+    },
     notes: { type: String, default: '', trim: true, maxlength: 500 }, // delivery notes
     pricing: {
       itemCount: { type: Number, default: 0 }, // different products
@@ -101,14 +114,35 @@ const customerOrderSchema = new mongoose.Schema(
         _id: false,
         status: { type: String, enum: ORDER_STATUSES },
         note: { type: String, default: '' },
+        by: { type: String, default: '' }, // customer / Super Admin
         at: { type: Date, default: Date.now },
       },
     ],
+    // Customer asked to cancel after the order was accepted
+    cancelRequest: {
+      reason: { type: String, default: '' },
+      requestedAt: { type: Date, default: null },
+      previousStatus: { type: String, default: '' },
+      resolution: { type: String, enum: ['', 'approved', 'rejected'], default: '' },
+      resolvedAt: { type: Date, default: null },
+      adminNote: { type: String, default: '' },
+    },
+    cancelReason: { type: String, default: '' },
+    acceptedAt: { type: Date, default: null },
+    deliveredAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+    returnedAt: { type: Date, default: null },
+    rescheduledTo: { type: Date, default: null },
+    stockRestored: { type: Boolean, default: false }, // reserved stock given back (cancel / return)
+    adminNote: { type: String, default: '', trim: true, maxlength: 1000 },
   },
   { timestamps: true },
 )
 
 customerOrderSchema.index({ customer: 1, createdAt: -1 })
+customerOrderSchema.index({ createdAt: -1 })
+customerOrderSchema.index({ status: 1, createdAt: -1 })
+customerOrderSchema.index({ 'items.brand': 1 })
 customerOrderSchema.plugin(autoIdPlugin, {
   field: 'orderId',
   prefix: 'ORD-',

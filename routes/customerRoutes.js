@@ -16,6 +16,17 @@ import {
   getMyOrderById,
   getOrdersByUserId,
 } from '../controllers/customerOrderController.js'
+import { customerCancelOrder } from '../controllers/adminOrderController.js'
+import {
+  registerFcmToken,
+  deleteFcmToken,
+  getMyNotifications,
+  getUnreadCount,
+  markNotificationRead,
+  markAllNotificationsRead,
+  deleteNotification,
+  sendTestNotification,
+} from '../controllers/notificationController.js'
 import rateLimit from '../utils/rateLimit.js'
 
 const router = Router()
@@ -106,6 +117,18 @@ router.post('/orders/preview', protectCustomer, previewOrder) // cost breakdown,
 router.post('/orders', protectCustomer, orderLimiter, placeOrder)
 router.get('/orders', protectCustomer, getMyOrders)
 router.get('/orders/:orderId', protectCustomer, getMyOrderById)
+router.post('/orders/:orderId/cancel', protectCustomer, customerCancelOrder) // Pending → cancelled, later → cancel request
+
+// Push notifications (Authorization: Bearer <token>)
+const testPushLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, keyFn: (req) => String(req.customer?._id || req.ip) })
+router.post('/fcm-token', protectCustomer, registerFcmToken) // save this phone's FCM token
+router.delete('/fcm-token', protectCustomer, deleteFcmToken) // on logout
+router.get('/notifications', protectCustomer, getMyNotifications)
+router.get('/notifications/unread-count', protectCustomer, getUnreadCount)
+router.patch('/notifications/read-all', protectCustomer, markAllNotificationsRead)
+router.post('/notifications/test', protectCustomer, testPushLimiter, sendTestNotification)
+router.patch('/notifications/:id/read', protectCustomer, markNotificationRead)
+router.delete('/notifications/:id', protectCustomer, deleteNotification)
 
 // Orders of one user by userId (owner only)
 router.get('/:userId/orders', protectCustomer, getOrdersByUserId)

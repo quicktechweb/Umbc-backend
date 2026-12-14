@@ -1,9 +1,11 @@
 import mongoose from 'mongoose'
 import Product from '../models/Product.js'
+import { changeStock, recordMovements, revertChanges } from '../services/stockService.js'
 import CustomerOrder from '../models/CustomerOrder.js'
 import Customer from '../models/Customer.js'
 import { HealthConcern } from '../models/Catalog.js'
 import { loadChargeSettings } from './settingsController.js'
+import { notifyInBackground, orderPlacedNotification } from '../services/notificationService.js'
 import {
   DELIVERY_OPTIONS,
   PAYMENT_METHODS,
@@ -259,6 +261,8 @@ function buildOrderItem(product, variant, quantity, healthConcernMap) {
   item.unitOldPrice = unitOldPrice
   item.lineTotal = round2(unitPrice * quantity)
   item.priceSource = variant ? 'variant' : 'product'
+  // cost of one pack when sold (for profit reports) — internal, never sent to the app
+  item.unitCost = round2(Number(variant?.purchasePrice) > 0 ? Number(variant.purchasePrice) : Number(product.purchasePrice) || 0)
   return item
 }
 
@@ -544,18 +548,9 @@ const cleanLines = (lines) => lines.map(({ _available, ...line }) => line) // es
 
 // ───────────────────────── stock ─────────────────────────
 
-/** Give back stock that was taken for a failed or cancelled order. */
-async function releaseStock(lines) {
-  await Promise.all(
-    lines.map((line) =>
-      line.variantId
-        ? Product.updateOne(
-            { _id: line.product, 'variants.variantId': line.variantId },
-            { $inc: { 'variants.$.stock': line.quantity } },
-          )
-        : Product.updateOne({ _id: line.product }, { $inc: { quantity: line.quantity } }),
-    ),
-  )
+/** Give back stock reserved for an order that failed to save (never logged — it never left). */
+async function releaseStock(changes) {
+  await revertChanges(changes)
 }
 
 /**
@@ -576,6 +571,7 @@ function toItemResponse(item) {
     unitOldPrice,
     lineTotal,
     priceSource,
+    unitCost, // eslint-disable-line no-unused-vars -- internal cost, not for the app
     ...productFields
   } = item
   return {
@@ -735,20 +731,9 @@ export async function placeOrder(req, res, next) {
 
     // reserve stock atomically (never sells more than available)
     for (const line of draft.lines) {
-      const result = line.variantId
-        ? await Product.updateOne(
-            {
-              _id: line.product,
-              variants: { $elemMatch: { variantId: line.variantId, stock: { $gte: line.quantity } } },
-            },
-            { $inc: { 'variants.$.stock': -line.quantity } },
-          )
-        : await Product.updateOne(
-            { _id: line.product, quantity: { $gte: line.quantity } },
-            { $inc: { quantity: -line.quantity } },
-          )
+      const change = await changeStock({ product: line.product, variantId: line.variantId, delta: -line.quantity })
 
-      if (result.modifiedCount !== 1) {
+      if (!change) {
         await releaseStock(reserved)
         const fresh = await Product.findById(line.product).lean()
         const available = line.variantId
@@ -769,7 +754,7 @@ export async function placeOrder(req, res, next) {
           },
         })
       }
-      reserved.push(line)
+      reserved.push(change)
     }
 
     const order = await CustomerOrder.create({
@@ -780,8 +765,10 @@ export async function placeOrder(req, res, next) {
       deliveryAddress: draft.deliveryAddress,
       deliveryOption: draft.delivery,
       paymentMethod: draft.payment,
-      paymentStatus: draft.paymentStatus,
-      paidAt: draft.paymentStatus === 'Paid' ? new Date() : null,
+      // A payment is "Paid" only after the admin checks it (Order page / Accounts › bKash Logs);
+      // the app's own paymentStatus is never trusted, so unverified money never enters Cash Flow.
+      paymentStatus: 'Unpaid',
+      paidAt: null,
       notes: draft.notes,
       pricing,
       costBreakdown,
@@ -789,7 +776,18 @@ export async function placeOrder(req, res, next) {
       statusHistory: [{ status: 'Pending', note: 'Order placed' }],
     })
 
+    // Stock Ledger: one "Order Sale" line per item, with the real order number
+    await recordMovements(reserved, {
+      source: 'order',
+      reason: `Sold — order ${order.orderId}`,
+      reference: order.orderId,
+      refId: order._id,
+      by: `Customer ${customer.userId || ''}`.trim(),
+    })
+
     res.status(201).json({ success: true, message: 'Order placed successfully', data: toOrderResponse(order) })
+    // "Order placed" notification to the customer's phone — does not delay the response
+    notifyInBackground(customer, orderPlacedNotification(order))
   } catch (error) {
     if (reserved.length > 0) await releaseStock(reserved).catch(() => {})
     next(error)

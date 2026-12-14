@@ -15,6 +15,7 @@ import {
   getProductsByHealthConcern,
   getProductsByBrand,
 } from '../controllers/productController.js'
+import { getLowStock, updateLowStockAlert } from '../controllers/lowStockController.js'
 import { protect, authorize, optionalProtect, resolveBranchScope } from '../middleware/authMiddleware.js'
 
 const router = Router()
@@ -26,6 +27,10 @@ router.post('/', optionalProtect, createProduct)
 router.post('/bulk-import', optionalProtect, upload.single('file'), bulkImportProducts)
 router.put('/:id', optionalProtect, updateProduct)
 router.delete('/:id', optionalProtect, deleteProduct)
+
+// Low stock alerts — ?status=alerts|low|out&search&category&brand&supplier&sort&page&limit
+router.get('/low-stock', optionalProtect, getLowStock)
+router.patch('/:id/low-stock-alert', optionalProtect, updateLowStockAlert)
 
 // Multi-branch Stock endpoints
 router.get('/stock', protect, resolveBranchScope, getBranchStock)

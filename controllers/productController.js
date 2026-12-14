@@ -1,10 +1,12 @@
 import mongoose from 'mongoose'
 import * as XLSX from 'xlsx'
 import Product from '../models/Product.js'
+import { logProductStockChanges } from '../services/stockService.js'
 import BranchStock from '../models/BranchStock.js'
 import { Category, Brand, HealthConcern } from '../models/Catalog.js'
 import { normalizeVariants, parseDate } from '../utils/productVariants.js'
 import { getPagination, buildPaginationMeta, escapeRegex } from '../utils/pagination.js'
+import { computeStockInfo, parseLowStockAlert } from '../utils/stockStatus.js'
 
 /**
  * Generate sequential unique productId like PRD-1001, PRD-1002...
@@ -177,6 +179,7 @@ function normalizeProductPayload(row, generatedId) {
       discountAmount,
       sellingPrice: newPrice,
       quantity,
+      lowStockAlert: parseLowStockAlert(row.lowStockAlert),
       productType: String(row.productType || 'Direct').trim(),
       preorder: row.preorder === 'Yes' ? 'Yes' : 'No',
       expiryDate: parseDate(row.expiryDate),
@@ -276,6 +279,36 @@ function buildProductFilter(query = {}) {
  *   includeStats=true     adds catalog totals (total / active / inactive / totalStock)
  */
 /** One paginated page of products for a query (shared by list endpoints). */
+/**
+ * Adds `healthConcern` = { healthConcernId, name, image } (or null) to each product,
+ * so the app / website get the Top Health Concern's name + image inside the product data.
+ * `healthConcerns` (the id list) stays as it is.
+ */
+async function withHealthConcern(products) {
+  const list = (Array.isArray(products) ? products : [products]).map((p) =>
+    p && typeof p.toObject === 'function' ? p.toObject() : p,
+  )
+  const ids = [...new Set(list.flatMap((p) => p?.healthConcerns || []))]
+  const docs = ids.length
+    ? await HealthConcern.find({ healthConcernId: { $in: ids } })
+        .select('healthConcernId name image -_id')
+        .lean()
+    : []
+  const byId = new Map(docs.map((d) => [d.healthConcernId, d]))
+  const out = list.map((p) => {
+    if (!p) return p
+    const first = (p.healthConcerns || []).map((id) => byId.get(id)).find(Boolean)
+    return {
+      ...p,
+      stockInfo: computeStockInfo(p),
+      healthConcern: first
+        ? { healthConcernId: first.healthConcernId, name: first.name, image: first.image || '' }
+        : null,
+    }
+  })
+  return Array.isArray(products) ? out : out[0]
+}
+
 async function findProductPage(query, extraFilter = {}, projection = null) {
   const { page, limit, skip } = getPagination(query)
   const sortKey = PRODUCT_SORTS[query.sort] ? query.sort : 'newest'
@@ -286,7 +319,7 @@ async function findProductPage(query, extraFilter = {}, projection = null) {
     Product.countDocuments(filter),
   ])
   return {
-    items,
+    items: await withHealthConcern(items),
     sortKey,
     pagination: buildPaginationMeta({ page, limit, totalItems }),
   }
@@ -434,7 +467,7 @@ export async function getProductById(req, res, next) {
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found' })
     }
-    res.json({ success: true, data: product })
+    res.json({ success: true, data: await withHealthConcern(product) })
   } catch (error) {
     next(error)
   }
@@ -453,7 +486,8 @@ export async function createProduct(req, res, next) {
       return res.status(400).json({ success: false, message: checked.reason })
     }
     const product = await Product.create(checked.doc)
-    res.status(201).json({ success: true, data: product })
+    await logProductStockChanges(null, product) // opening stock → Stock Ledger
+    res.status(201).json({ success: true, data: await withHealthConcern(product) })
   } catch (error) {
     next(error)
   }
@@ -505,6 +539,7 @@ export async function bulkImportProducts(req, res, next) {
 
       try {
         const created = await Product.create(checked.doc)
+        await logProductStockChanges(null, created)
         imported.push(created)
         nextNum += 1
       } catch (err) {
@@ -557,10 +592,16 @@ export async function updateProduct(req, res, next) {
     if (update.expiryDate !== undefined) {
       update.expiryDate = parseDate(update.expiryDate)
     }
+    if (update.lowStockAlert !== undefined) {
+      update.lowStockAlert = parseLowStockAlert(update.lowStockAlert, existing.lowStockAlert)
+    }
+    delete update.stockInfo // computed, never stored
 
+    const before = existing.toObject()
     existing.set(update)
     const product = await existing.save()
-    res.json({ success: true, data: product })
+    await logProductStockChanges(before, product) // stock typed on the form → Stock Ledger
+    res.json({ success: true, data: await withHealthConcern(product) })
   } catch (error) {
     next(error)
   }
@@ -578,7 +619,7 @@ export async function getProductByVariantId(req, res, next) {
       return res.status(404).json({ success: false, message: 'Variant not found' })
     }
     const variant = product.variants.find((v) => v.variantId === variantId)
-    res.json({ success: true, data: { product, variant } })
+    res.json({ success: true, data: { product: await withHealthConcern(product), variant } })
   } catch (error) {
     next(error)
   }

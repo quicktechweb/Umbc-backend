@@ -71,7 +71,7 @@ const categoryLookup = (id) => Category.idLookup(id)
  * documents created before auto ids existed (oldest first).
  */
 export async function syncCatalogIds() {
-  const models = { Category, SubCategory, ChildCategory, Brand, HealthConcern }
+  const models = { Category, SubCategory, ChildCategory, Brand, HealthConcern, Supplier }
   for (const [name, Model] of Object.entries(models)) {
     const assigned = await Model.syncAutoIds()
     if (assigned > 0) console.log(`Assigned auto ids to ${assigned} existing ${name} documents`)

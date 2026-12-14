@@ -16,7 +16,19 @@ import dashboardRoutes from './routes/dashboardRoutes.js'
 import catalogRoutes from './routes/catalogRoutes.js'
 import customerRoutes from './routes/customerRoutes.js'
 import settingsRoutes from './routes/settingsRoutes.js'
+import healthConcernRoutes from './routes/healthConcernRoutes.js'
+import supplierRoutes from './routes/supplierRoutes.js'
+import supplierPaymentRoutes from './routes/supplierPaymentRoutes.js'
+import purchaseRoutes from './routes/purchaseRoutes.js'
+import inventoryRoutes from './routes/inventoryRoutes.js'
+import accountRoutes from './routes/accountRoutes.js'
+import adminOrderRoutes from './routes/adminOrderRoutes.js'
+import { migrateLegacyOrderStatuses } from './controllers/adminOrderController.js'
+import { recalcAllSuppliers } from './services/supplierLedger.js'
+import { seedOpeningMovements } from './services/stockService.js'
+import { rebuildLedger } from './services/accountLedger.js'
 import { syncProductVariantIds } from './controllers/productController.js'
+import { getFirebaseMessaging } from './utils/firebase.js'
 import { seedDefaultMedicineTypes, syncCatalogIds } from './controllers/catalogController.js'
 
 dotenv.config()
@@ -79,7 +91,14 @@ app.use('/api/investors', investorRoutes)
 app.use('/api/dashboard', dashboardRoutes)
 app.use('/api/catalog', catalogRoutes)
 app.use('/api/customers', customerRoutes) // mobile app sign-up / login
+app.use('/api/health-concerns', healthConcernRoutes) // type name + image + product count
 app.use('/api/settings', settingsRoutes) // delivery zones, VAT
+app.use('/api/suppliers', supplierRoutes) // suppliers + balance + statement
+app.use('/api/supplier-payments', supplierPaymentRoutes) // due payments to suppliers
+app.use('/api/purchases', purchaseRoutes) // purchase entry / list (stock in)
+app.use('/api/inventory', inventoryRoutes) // all stock, ledger, adjustment, barcode, alerts
+app.use('/api/accounts', accountRoutes) // cash flow, expenses, payment accounts, revenue, bKash logs
+app.use('/api/admin/orders', adminOrderRoutes) // superadmin order reports (app orders)
 
 app.use(notFound)
 app.use(errorHandler)
@@ -94,6 +113,17 @@ connectDB().then(async () => {
   await syncProductVariantIds().catch((err) =>
     console.error('Variant id sync failed:', err.message),
   )
+  await migrateLegacyOrderStatuses().catch((err) =>
+    console.error('Order status migration failed:', err.message),
+  )
+  await recalcAllSuppliers().catch((err) =>
+    console.error('Supplier balance sync failed:', err.message),
+  )
+  await seedOpeningMovements().catch((err) =>
+    console.error('Stock ledger opening sync failed:', err.message),
+  )
+  await rebuildLedger().catch((err) => console.error('Money ledger sync failed:', err.message))
+  getFirebaseMessaging() // logs whether push notifications are ON or OFF
   app.listen(PORT, () => {
     console.log(`UMBC Backend running on http://localhost:${PORT}`)
   })

@@ -1,6 +1,18 @@
 import jwt from 'jsonwebtoken'
 import Customer from '../models/Customer.js'
 import { uploadToImgBB } from '../utils/imgbb.js'
+import { saveDeviceToken, notifyInBackground, welcomeNotification } from '../services/notificationService.js'
+
+/** Optional FCM token sent with register / login: { fcmToken, platform } */
+async function rememberDevice(customer, body = {}) {
+  const token = String(body.fcmToken ?? body.deviceToken ?? '').trim()
+  if (!token) return
+  try {
+    await saveDeviceToken(customer._id, token, body.platform)
+  } catch (err) {
+    console.warn('[notification] could not save device token:', err.message)
+  }
+}
 
 const JWT_SECRET = () => process.env.JWT_SECRET || 'umbc_dev_secret'
 const TOKEN_EXPIRES_IN = () => process.env.CUSTOMER_JWT_EXPIRES_IN || '30d'
@@ -84,7 +96,10 @@ export async function registerCustomer(req, res, next) {
     }
 
     const customer = await Customer.create({ fullName, phone, email, organizationName, password })
+    await rememberDevice(customer, req.body)
     res.status(201).json({ ...authResponse(customer), message: 'Account created successfully' })
+    // welcome notification (saved + pushed to the phone) — does not delay the response
+    notifyInBackground(customer, welcomeNotification(customer))
   } catch (error) {
     // unique index race (two sign-ups at the same moment)
     if (error?.code === 11000) {
@@ -133,6 +148,7 @@ export async function loginCustomer(req, res, next) {
 
     customer.lastLoginAt = new Date()
     await customer.save()
+    await rememberDevice(customer, req.body)
 
     res.json({ ...authResponse(customer), message: 'Login successful' })
   } catch (error) {

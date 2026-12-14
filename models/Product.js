@@ -16,7 +16,9 @@ const variantSchema = new mongoose.Schema(
     oldPrice: { type: Number, default: 0, min: 0 },
     price: { type: Number, default: 0, min: 0 },
     stock: { type: Number, default: 0, min: 0 },
+    purchasePrice: { type: Number, default: 0, min: 0 }, // cost of this pack — 0 = use the product's
     minOrderQty: { type: Number, default: 1, min: 1 },
+    lowStockAlert: { type: Number, default: 0, min: 0 }, // 0 = use the product's alert level
     expiryDate: { type: Date, default: null },
   },
   { _id: false },
@@ -42,6 +44,8 @@ const productSchema = new mongoose.Schema(
     discountAmount: { type: Number, default: 0, min: 0 },
     sellingPrice: { type: Number, default: 0, min: 0 },
     quantity: { type: Number, default: 0, min: 0 },
+    // Low-stock alert level: stock at or below this → "low_stock" (see utils/stockStatus.js)
+    lowStockAlert: { type: Number, default: 10, min: 0 },
     productType: { type: String, default: 'Direct', trim: true },
     preorder: { type: String, enum: ['Yes', 'No'], default: 'No' },
     expiryDate: { type: Date, default: null },
