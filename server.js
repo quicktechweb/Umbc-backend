@@ -14,6 +14,7 @@ import expenseRoutes from './routes/expenseRoutes.js'
 import investorRoutes from './routes/investorRoutes.js'
 import dashboardRoutes from './routes/dashboardRoutes.js'
 import catalogRoutes from './routes/catalogRoutes.js'
+import reportRoutes from './routes/reportRoutes.js'
 import customerRoutes from './routes/customerRoutes.js'
 import settingsRoutes from './routes/settingsRoutes.js'
 import healthConcernRoutes from './routes/healthConcernRoutes.js'
@@ -23,6 +24,7 @@ import purchaseRoutes from './routes/purchaseRoutes.js'
 import inventoryRoutes from './routes/inventoryRoutes.js'
 import accountRoutes from './routes/accountRoutes.js'
 import adminOrderRoutes from './routes/adminOrderRoutes.js'
+import searchRoutes from './routes/searchRoutes.js'
 import { migrateLegacyOrderStatuses } from './controllers/adminOrderController.js'
 import { recalcAllSuppliers } from './services/supplierLedger.js'
 import { seedOpeningMovements } from './services/stockService.js'
@@ -85,11 +87,13 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes)
 app.use('/api/branches', branchRoutes)
 app.use('/api/products', productRoutes)
+app.use('/api/search', searchRoutes) // product search, suggestions, popular searches, top companies
 app.use('/api/orders', orderRoutes)
 app.use('/api/expenses', expenseRoutes)
 app.use('/api/investors', investorRoutes)
 app.use('/api/dashboard', dashboardRoutes)
 app.use('/api/catalog', catalogRoutes)
+app.use('/api/reports', reportRoutes)
 app.use('/api/customers', customerRoutes) // mobile app sign-up / login
 app.use('/api/health-concerns', healthConcernRoutes) // type name + image + product count
 app.use('/api/settings', settingsRoutes) // delivery zones, VAT

@@ -50,6 +50,22 @@ function readJson(value, fallback) {
   return value ?? fallback
 }
 
+/**
+ * Short payment names the app may send → { key, provider }.
+ * "COD" → cash_on_delivery · "bKash" / "Nagad" → mobile_banking + provider · "Bank" → bank_transfer
+ */
+const PAYMENT_ALIASES = {
+  cod: { key: 'cash_on_delivery' },
+  cash: { key: 'cash_on_delivery' },
+  'cash on delivery': { key: 'cash_on_delivery' },
+  bkash: { key: 'mobile_banking', provider: 'bKash' },
+  nagad: { key: 'mobile_banking', provider: 'Nagad' },
+  bank: { key: 'bank_transfer' },
+  'bank transfer': { key: 'bank_transfer' },
+  credit: { key: 'pharma_credit' },
+  'pharma credit': { key: 'pharma_credit' },
+}
+
 /** Option sent as "express", { "key": "express" } or a JSON string of either. */
 function readKey(value, fallback) {
   const v = readJson(value, value)
@@ -69,10 +85,11 @@ function readItems(raw) {
 function normalizeItems(raw) {
   const merged = new Map()
   for (const item of readItems(raw)) {
-    const productId = String(item?.productId ?? item?.product ?? '').trim()
+    // productId: "PRD-1002" (or a Mongo _id) — sent as productId, id (checkout format), product or _id
+    const productId = String(item?.productId ?? item?.id ?? (typeof item?.product === 'string' ? item.product : '') ?? item?._id ?? '').trim()
     // selected variant: variantId, selectedVariant, or a cart card that carries only the chosen variant
     const variantId = String(
-      item?.variantId ??
+      (item?.variantId || undefined) ??
         item?.selectedVariant?.variantId ??
         (Array.isArray(item?.variants) && item.variants.length === 1 ? item.variants[0]?.variantId : '') ??
         '',
@@ -98,7 +115,14 @@ function normalizeItems(raw) {
  * any field sent — inside deliveryAddress or as a flat key — overrides it ("Change").
  */
 function buildDeliveryAddress(customer, body) {
-  const input = readJson(body.deliveryAddress, {}) || {}
+  const raw = readJson(body.deliveryAddress ?? body.shippingAddress, {}) || {}
+  // checkout format: shippingAddress { fullName, phone, district, area, streetAddress, zipCode }
+  const input = {
+    ...raw,
+    recipientName: raw.recipientName ?? raw.fullName ?? raw.name,
+    streetAddress: raw.streetAddress ?? raw.address,
+  }
+  for (const k of Object.keys(input)) if (input[k] === undefined) delete input[k]
   const profile = {
     organizationName: customer.organizationName,
     recipientName: customer.fullName,
@@ -126,6 +150,10 @@ async function getCheckoutSettings() {
   return {
     zones: { standard: active(s.deliveryZones), express: active(s.expressZones) },
     vat: { enabled: s.vatEnabled === true && vatPercent > 0, percent: vatPercent },
+    // active Order Discount tiers, lowest minimum first
+    discounts: (s.orderDiscounts || [])
+      .filter((t) => t.isActive !== false && t.minOrder > 0 && t.percent > 0)
+      .sort((a, b) => a.minOrder - b.minOrder),
   }
 }
 
@@ -314,7 +342,7 @@ async function buildLines(items) {
     const productVariants = (product.variants || []).filter((v) => v.variantId)
     let variant = null
     if (item.variantId) {
-      variant = productVariants.find((v) => v.variantId === item.variantId)
+      variant = productVariants.find((v) => v.variantId === item.variantId || String(v._id).toUpperCase() === item.variantId)
       if (!variant) {
         errors.push({
           productId: product.productId,
@@ -362,8 +390,19 @@ async function buildLines(items) {
   return { lines, errors }
 }
 
+/** The best Order Discount tier this subtotal reaches (or null) + the next tier to unlock. */
+function pickDiscount(tiers, subtotal) {
+  const reached = (tiers || []).filter((t) => subtotal >= t.minOrder)
+  const tier = reached.length ? reached[reached.length - 1] : null
+  const next = (tiers || []).find((t) => t.minOrder > subtotal) || null
+  return {
+    tier,
+    next: next ? { minOrder: next.minOrder, percent: next.percent, amountToUnlock: round2(next.minOrder - subtotal) } : null,
+  }
+}
+
 /** Totals + rows for the app's "Order Cost Breakdown" card. */
-function buildCostBreakdown(lines, delivery, vat) {
+function buildCostBreakdown(lines, delivery, vat, discounts = []) {
   const totalUnits = lines.reduce((sum, l) => sum + l.quantity, 0)
   const subtotal = round2(lines.reduce((sum, l) => sum + l.lineTotal, 0))
   const mrpTotal = round2(
@@ -371,8 +410,12 @@ function buildCostBreakdown(lines, delivery, vat) {
   )
   const discount = round2(mrpTotal - subtotal)
   const deliveryCharge = delivery.charge
-  const vatAmount = vat.enabled ? round2((subtotal * vat.percent) / 100) : 0
-  const total = round2(subtotal + deliveryCharge + vatAmount)
+  // Order Discount (Settings › Charges & Fees): % off the items subtotal
+  const { tier, next } = pickDiscount(discounts, subtotal)
+  const orderDiscount = tier ? round2((subtotal * tier.percent) / 100) : 0
+  const taxable = round2(subtotal - orderDiscount)
+  const vatAmount = vat.enabled ? round2((taxable * vat.percent) / 100) : 0
+  const total = round2(taxable + deliveryCharge + vatAmount)
 
   const pricing = {
     itemCount: lines.length,
@@ -380,6 +423,9 @@ function buildCostBreakdown(lines, delivery, vat) {
     mrpTotal,
     discount,
     subtotal,
+    orderDiscountPercent: tier ? tier.percent : 0,
+    orderDiscountMinOrder: tier ? tier.minOrder : 0,
+    orderDiscount,
     deliveryCharge,
     vatEnabled: vat.enabled,
     vatPercent: vat.enabled ? vat.percent : 0,
@@ -392,6 +438,14 @@ function buildCostBreakdown(lines, delivery, vat) {
     { key: 'subtotal', label: 'Items Subtotal', amount: subtotal, display: taka(subtotal) },
     ...(discount > 0
       ? [{ key: 'discount', label: 'Discount', amount: -discount, display: `-${taka(discount)}` }]
+      : []),
+    ...(orderDiscount > 0
+      ? [{
+          key: 'orderDiscount',
+          label: `Order Discount (${tier.percent}% on ৳${tier.minOrder.toLocaleString('en-US')}+)`,
+          amount: -orderDiscount,
+          display: `-${taka(orderDiscount)}`,
+        }]
       : []),
     {
       key: 'delivery',
@@ -408,7 +462,7 @@ function buildCostBreakdown(lines, delivery, vat) {
     { key: 'total', label: 'Total Payable', amount: total, display: taka(total) },
   ]
 
-  return { pricing, costBreakdown }
+  return { pricing, costBreakdown, nextDiscount: next }
 }
 
 // ───────────────────────── shared checkout validation ─────────────────────────
@@ -438,11 +492,13 @@ async function prepareCheckout(customer, body = {}) {
   // payment method + provider + transaction id + paid / unpaid
   const paymentInput = readJson(body.paymentMethod, null)
   const paymentObj = paymentInput && typeof paymentInput === 'object' ? paymentInput : {}
-  const paymentKey = readKey(body.paymentMethod, 'cash_on_delivery')
+  const paymentRaw = readKey(body.paymentMethod, 'cash_on_delivery')
+  const alias = PAYMENT_ALIASES[paymentRaw.replace(/_/g, ' ')]
+  const paymentKey = PAYMENT_METHODS[paymentRaw] ? paymentRaw : alias?.key || paymentRaw
   const payment = PAYMENT_METHODS[paymentKey]
   if (!payment) errors.paymentMethod = `Choose one of: ${Object.keys(PAYMENT_METHODS).join(', ')}`
 
-  const providerRaw = String(paymentObj.provider ?? body.paymentProvider ?? '').trim()
+  const providerRaw = String(paymentObj.provider ?? body.paymentProvider ?? alias?.provider ?? '').trim()
   let provider = ''
   if (providerRaw && payment) {
     provider = (payment.providers || []).find((p) => norm(p) === norm(providerRaw)) || ''
@@ -452,14 +508,14 @@ async function prepareCheckout(customer, body = {}) {
         : `${payment.label} has no provider option`
     }
   }
-  const transactionId = String(paymentObj.transactionId ?? body.transactionId ?? '').trim().slice(0, 100)
+  const transactionId = String(paymentObj.transactionId ?? paymentObj.trxId ?? body.transactionId ?? body.trxId ?? '').trim().slice(0, 100)
 
   const statusRaw = String(body.paymentStatus ?? 'Unpaid').trim()
   const paymentStatus = PAYMENT_STATUSES.find((s) => norm(s) === norm(statusRaw))
   if (!paymentStatus) errors.paymentStatus = `Choose one of: ${PAYMENT_STATUSES.join(', ')}`
 
   // delivery notes
-  const notes = String(body.deliveryNotes ?? body.notes ?? '').trim()
+  const notes = String(body.deliveryNotes ?? body.orderNotes ?? body.notes ?? '').trim()
   if (notes.length > 500) errors.deliveryNotes = 'Delivery notes can be at most 500 characters'
 
   // delivery address (profile address by default)
@@ -521,7 +577,7 @@ async function prepareCheckout(customer, body = {}) {
     }
   }
 
-  const { pricing, costBreakdown } = buildCostBreakdown(lines, delivery, settings.vat)
+  const { pricing, costBreakdown, nextDiscount } = buildCostBreakdown(lines, delivery, settings.vat, settings.discounts)
 
   return {
     draft: {
@@ -539,6 +595,7 @@ async function prepareCheckout(customer, body = {}) {
       notes,
       pricing,
       costBreakdown,
+      nextDiscount, // "add ৳X more for Y% off" (null when none)
     },
   }
 }
@@ -653,6 +710,7 @@ export async function getCheckoutOptions(req, res, next) {
         paymentMethods: Object.values(PAYMENT_METHODS),
         paymentStatuses: PAYMENT_STATUSES,
         vat: { enabled: settings.vat.enabled, percent: settings.vat.enabled ? settings.vat.percent : 0 },
+        orderDiscounts: settings.discounts.map((t) => ({ minOrder: t.minOrder, percent: t.percent })),
         currency: 'BDT',
       },
     })
@@ -683,6 +741,7 @@ export async function previewOrder(req, res, next) {
         deliveryNotes: draft.notes,
         pricing: draft.pricing,
         costBreakdown: draft.costBreakdown,
+        nextDiscount: draft.nextDiscount, // "add ৳X more for Y% off" (null when none)
       },
     })
   } catch (error) {
@@ -717,7 +776,8 @@ export async function placeOrder(req, res, next) {
 
     // the total the app showed must still be right
     const sent = readJson(body.costBreakdown ?? body.pricing, null)
-    const expectedRaw = body.expectedTotal ?? body.totalPayable ?? sent?.total
+    const summary = readJson(body.summary, null)
+    const expectedRaw = body.expectedTotal ?? body.totalPayable ?? summary?.grandTotal ?? sent?.total
     if (expectedRaw !== undefined && expectedRaw !== '' && Number.isFinite(Number(expectedRaw))) {
       if (round2(Number(expectedRaw)) !== pricing.total) {
         return res.status(409).json({

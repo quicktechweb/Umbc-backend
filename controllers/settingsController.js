@@ -39,10 +39,57 @@ const zoneResponse = (list, { freeDelivery = true } = {}) =>
     isActive: z.isActive !== false,
   }))
 
+const discountResponse = (list) =>
+  [...(list || [])]
+    .sort((a, b) => a.minOrder - b.minOrder)
+    .map((t) => ({ tierId: t.tierId, minOrder: t.minOrder, percent: t.percent, isActive: t.isActive !== false }))
+
+/**
+ * Validate the complete Order Discount list (may be empty = no discount).
+ * Each tier: minOrder (৳, > 0) + percent (0.01–100). Two tiers cannot have the same minimum.
+ */
+function parseDiscountList(input, currentList) {
+  if (!Array.isArray(input)) return { error: 'orderDiscounts must be a list' }
+  if (input.length > 20) return { error: 'At most 20 discount tiers' }
+  const existing = new Map((currentList || []).map((t) => [t.tierId, t]))
+  let nextSeq = Math.max(1000, ...(currentList || []).map((t) => Number(String(t.tierId).replace(/\D/g, '')) || 0))
+  const seenMin = new Set()
+  const seenIds = new Set()
+  const tierErrors = []
+  const tiers = []
+
+  input.forEach((raw, index) => {
+    const old = existing.get(String(raw?.tierId ?? '').trim())
+    const min = readAmount(raw?.minOrder, undefined)
+    const pct = readAmount(raw?.percent, undefined, { max: 100 })
+    const fieldErrors = {}
+    if (min.error) fieldErrors.minOrder = min.error
+    else if (!(min.value > 0)) fieldErrors.minOrder = 'Minimum order is required'
+    else if (seenMin.has(min.value)) fieldErrors.minOrder = `৳${min.value} is used twice`
+    if (min.value > 0) seenMin.add(min.value)
+    if (pct.error) fieldErrors.percent = pct.error
+    else if (!(pct.value > 0)) fieldErrors.percent = 'Discount % is required'
+    if (Object.keys(fieldErrors).length > 0) return tierErrors.push({ index, ...fieldErrors })
+
+    let tierId = old && !seenIds.has(old.tierId) ? old.tierId : ''
+    if (!tierId) tierId = `DISC-${++nextSeq}`
+    seenIds.add(tierId)
+    tiers.push({
+      tierId,
+      minOrder: min.value,
+      percent: pct.value,
+      isActive: raw?.isActive === undefined ? old?.isActive !== false : Boolean(raw.isActive),
+    })
+  })
+  tiers.sort((a, b) => a.minOrder - b.minOrder)
+  return tierErrors.length > 0 ? { error: tierErrors } : { tiers }
+}
+
 function toResponse(doc) {
   return {
     deliveryZones: zoneResponse(doc.deliveryZones),
     expressZones: zoneResponse(doc.expressZones, { freeDelivery: false }),
+    orderDiscounts: discountResponse(doc.orderDiscounts),
     vatEnabled: doc.vatEnabled === true,
     vatPercent: doc.vatPercent ?? 0,
     currency: doc.currency || 'BDT',
@@ -140,6 +187,10 @@ export async function getChargeSettings(req, res, next) {
  *   "expressZones": [
  *     { "zoneId": "EXP-1001", "name": "Inside Dhaka", "charge": 150 }           // no free delivery for express
  *   ],
+ *   "orderDiscounts": [                // min order (৳) → % off; [] = no discount
+ *     { "tierId": "DISC-1001", "minOrder": 5000, "percent": 2 },
+ *     { "minOrder": 10000, "percent": 5 }                                        // new tier → id generated
+ *   ],
  *   "vatEnabled": true,                // VAT on / off
  *   "vatPercent": 5
  * }
@@ -158,6 +209,12 @@ export async function updateChargeSettings(req, res, next) {
       const { zones, error } = parseZoneList(body[field], current[field], options)
       if (error) errors[field] = error
       else update[field] = zones
+    }
+
+    if (body.orderDiscounts !== undefined) {
+      const { tiers, error } = parseDiscountList(body.orderDiscounts, current.orderDiscounts)
+      if (error) errors.orderDiscounts = error
+      else update.orderDiscounts = tiers
     }
 
     const vat = readAmount(body.vatPercent, current.vatPercent ?? 0, { max: 100 })

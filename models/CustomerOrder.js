@@ -91,6 +91,9 @@ const customerOrderSchema = new mongoose.Schema(
       mrpTotal: { type: Number, default: 0 }, // sum of old (MRP) prices
       discount: { type: Number, default: 0 }, // mrpTotal - subtotal
       subtotal: { type: Number, default: 0 },
+      orderDiscountPercent: { type: Number, default: 0 }, // Settings › Order Discount tier used
+      orderDiscountMinOrder: { type: Number, default: 0 },
+      orderDiscount: { type: Number, default: 0 }, // ৳ off the subtotal
       deliveryCharge: { type: Number, default: 0 },
       vatEnabled: { type: Boolean, default: false },
       vatPercent: { type: Number, default: 0 },

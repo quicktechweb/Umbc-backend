@@ -284,7 +284,7 @@ function buildProductFilter(query = {}) {
  * so the app / website get the Top Health Concern's name + image inside the product data.
  * `healthConcerns` (the id list) stays as it is.
  */
-async function withHealthConcern(products) {
+export async function withHealthConcern(products) {
   const list = (Array.isArray(products) ? products : [products]).map((p) =>
     p && typeof p.toObject === 'function' ? p.toObject() : p,
   )

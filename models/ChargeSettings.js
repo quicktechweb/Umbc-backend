@@ -28,11 +28,24 @@ const expressZoneSchema = new mongoose.Schema(
   { _id: false },
 )
 
+// Order discount: an order of at least minOrder (items subtotal) gets percent % off.
+// Several tiers → the highest tier the order reaches is used.
+const orderDiscountSchema = new mongoose.Schema(
+  {
+    tierId: { type: String, required: true, trim: true }, // DISC-1001 (server generated)
+    minOrder: { type: Number, required: true, min: 0 }, // ৳ items subtotal
+    percent: { type: Number, required: true, min: 0, max: 100 }, // % off the items subtotal
+    isActive: { type: Boolean, default: true },
+  },
+  { _id: false },
+)
+
 const chargeSettingsSchema = new mongoose.Schema(
   {
     key: { type: String, default: 'charges', unique: true },
     deliveryZones: { type: [deliveryZoneSchema], default: [] }, // regular delivery (ZONE-1001 …)
     expressZones: { type: [expressZoneSchema], default: undefined }, // express delivery (EXP-1001 …)
+    orderDiscounts: { type: [orderDiscountSchema], default: [] }, // min order → % discount
     vatEnabled: { type: Boolean, default: false }, // ON → VAT is added to orders, OFF → no VAT
     vatPercent: { type: Number, default: 0, min: 0, max: 100 },
     currency: { type: String, default: 'BDT' },
