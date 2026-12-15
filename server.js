@@ -17,6 +17,7 @@ import catalogRoutes from './routes/catalogRoutes.js'
 import reportRoutes from './routes/reportRoutes.js'
 import customerRoutes from './routes/customerRoutes.js'
 import settingsRoutes from './routes/settingsRoutes.js'
+import locationRoutes from './routes/locationRoutes.js'
 import healthConcernRoutes from './routes/healthConcernRoutes.js'
 import supplierRoutes from './routes/supplierRoutes.js'
 import supplierPaymentRoutes from './routes/supplierPaymentRoutes.js'
@@ -99,6 +100,7 @@ app.use('/api/reports', reportRoutes)
 app.use('/api/customers', customerRoutes) // mobile app sign-up / login
 app.use('/api/health-concerns', healthConcernRoutes) // type name + image + product count
 app.use('/api/settings', settingsRoutes) // delivery zones, VAT
+app.use('/api/locations', locationRoutes) // Bangladesh division → district → upazila → thana (lat/lng)
 app.use('/api/suppliers', supplierRoutes) // suppliers + balance + statement
 app.use('/api/supplier-payments', supplierPaymentRoutes) // due payments to suppliers
 app.use('/api/purchases', purchaseRoutes) // purchase entry / list (stock in)

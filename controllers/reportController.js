@@ -1,4 +1,8 @@
 import SaleOrder from '../models/SaleOrder.js'
+import CustomerOrder from '../models/CustomerOrder.js'
+import { NON_SALE_STATUSES } from '../config/orderOptions.js'
+import { computeRevenue } from './financeReportController.js'
+import { bdToday, dateRange } from './adminOrderController.js'
 import Expense from '../models/Expense.js'
 import Product from '../models/Product.js'
 import BranchStock from '../models/BranchStock.js'
@@ -46,90 +50,66 @@ function resolveDateRange(period = 'month', startDate, endDate) {
   }
 }
 
+/** period / custom dates → BD calendar days (YYYY-MM-DD) + a label. */
+function bdPeriod(period = 'month', startDate, endDate) {
+  const ymd = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '')
+  const fmt = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  const today = bdToday()
+  if (ymd(startDate) || ymd(endDate)) {
+    const from = ymd(startDate)
+    const to = ymd(endDate)
+    return { from, to, label: `${from ? fmt(from) : 'Start'} – ${to ? fmt(to) : 'Today'}` }
+  }
+  if (period === 'today') return { from: today, to: today, label: `Today (${fmt(today)})` }
+  if (period === 'week') {
+    const from = new Date(Date.parse(`${today}T00:00:00Z`) - 6 * 86400000).toISOString().slice(0, 10)
+    return { from, to: today, label: 'Last 7 Days' }
+  }
+  if (period === 'all') return { from: '', to: '', label: 'All Time' }
+  const from = `${today.slice(0, 8)}01`
+  return { from, to: today, label: `This Month (${new Date(`${from}T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })})` }
+}
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+
 /**
- * GET /api/reports/profit-loss
+ * GET /api/reports/profit-loss?period=today|week|month|all&startDate&endDate
+ * Income statement from app orders — same numbers as Accounts › Revenue:
+ *   Gross product sales (original price) − Order discount + Delivery income − Sales returns = Net sales
+ *   Net sales − Product cost (COGS) = Gross profit;  Gross profit − Expenses = Net profit
+ * A sale counts on its delivery day; VAT is shown apart (owed to the government).
  */
 export async function getProfitLossReport(req, res, next) {
   try {
-    const { period = 'month', startDate, endDate, branchId } = req.query
-    const { start, end, label } = resolveDateRange(period, startDate, endDate)
-
-    const orderFilter = {}
-    const expenseFilter = {}
-
-    if (branchId && branchId !== 'all') {
-      orderFilter.branchId = branchId
-      expenseFilter.branchId = branchId
-    }
-    if (start && end) {
-      orderFilter.createdAt = { $gte: start, $lte: end }
-      expenseFilter.date = { $gte: start, $lte: end }
-    }
-
-    const [orders, expenseDocs] = await Promise.all([
-      SaleOrder.find(orderFilter).lean(),
-      Expense.find(expenseFilter).lean(),
-    ])
-
-    const validOrders = orders.filter((o) => o.status !== 'Cancelled' && o.status !== 'Returned')
-    const returnedOrders = orders.filter((o) => o.status === 'Returned')
-
-    let pieces = 0
-    let productSales = 0
-    let discounts = 0
-    let cogs = 0
-
-    for (const order of validOrders) {
-      discounts += Number(order.discount) || 0
-      const items = Array.isArray(order.items) ? order.items : []
-      for (const item of items) {
-        const qty = Number(item.qty) || 0
-        pieces += qty
-        productSales += Number(item.lineTotal) || Number(item.sellingPrice || 0) * qty
-        cogs += (Number(item.purchasePrice) || 0) * qty
-      }
-      if (items.length === 0) {
-        productSales += Number(order.subtotal ?? order.totalAmount) || 0
-      }
-    }
-
-    const refunds = returnedOrders.reduce((s, o) => s + (Number(o.totalAmount) || 0), 0)
-    const netSales = productSales - discounts - refunds
-    const grossProfit = netSales - cogs
-
-    // Group expenses by category/title
-    const expMap = new Map()
-    for (const exp of expenseDocs) {
-      const key = exp.category || exp.title || 'General Expense'
-      expMap.set(key, (expMap.get(key) || 0) + (Number(exp.amount) || 0))
-    }
-    const expenses = Array.from(expMap.entries())
-      .map(([name, amount]) => ({ name, amount }))
-      .sort((a, b) => b.amount - a.amount)
-
-    const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0)
-    const netProfit = grossProfit - totalExpenses
-    const grossMarginPct = netSales > 0 ? ((grossProfit / netSales) * 100).toFixed(1) : '0.0'
-    const netMarginPct = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0'
+    const { period = 'month', startDate, endDate } = req.query
+    const { from, to, label } = bdPeriod(period, startDate, endDate)
+    const { totals: t, expenseBreakdown, warnings } = await computeRevenue(from, to)
 
     res.json({
       success: true,
       data: {
         period,
         label,
-        orders: validOrders.length,
-        pieces,
-        productSales,
-        discounts,
-        refunds,
-        netSales,
-        cogs,
-        grossProfit,
-        expenses,
-        totalExpenses,
-        netProfit,
-        grossMarginPct,
-        netMarginPct,
+        from,
+        to,
+        orders: t.deliveries,
+        pieces: t.units,
+        returns: t.returns,
+        productSales: t.productSales,
+        discounts: t.orderDiscount,
+        deliveryIncome: t.deliveryIncome,
+        refunds: t.salesReturns,
+        netSales: t.netSales,
+        vat: t.vat,
+        cogs: t.cogs,
+        grossProfit: t.grossProfit,
+        expenses: expenseBreakdown.map((e) => ({ name: e.category, amount: e.amount })),
+        totalExpenses: t.expenses,
+        netProfit: t.netProfit,
+        grossMarginPct: t.grossMargin.toFixed(1),
+        netMarginPct: t.netMargin.toFixed(1),
+        averageOrder: t.averageOrder,
+        warnings,
       },
     })
   } catch (error) {
@@ -138,97 +118,96 @@ export async function getProfitLossReport(req, res, next) {
 }
 
 /**
- * GET /api/reports/sales-by-product
+ * GET /api/reports/sales-by-product?period&startDate&endDate&basis=delivered|placed&search
+ *   basis=delivered (default) — delivered orders, on the delivery day (matches Profit & Loss)
+ *   basis=placed              — every live order (not cancelled / returned), on the order day
+ * Revenue per line = line total minus its share of the Order Discount; cost = cost price saved on the order.
  */
 export async function getSalesByProductReport(req, res, next) {
   try {
-    const { period = 'all', startDate, endDate, branchId, search = '' } = req.query
-    const { start, end, label } = resolveDateRange(period, startDate, endDate)
+    const { period = 'all', startDate, endDate, search = '' } = req.query
+    const basis = req.query.basis === 'placed' ? 'placed' : 'delivered'
+    const { from, to, label } = bdPeriod(period, startDate, endDate)
+    const range = dateRange(from, to)
 
-    const orderFilter = { status: { $nin: ['Cancelled', 'Returned'] } }
-    if (branchId && branchId !== 'all') {
-      orderFilter.branchId = branchId
+    const filter =
+      basis === 'placed'
+        ? { status: { $nin: NON_SALE_STATUSES }, ...(range ? { createdAt: range } : {}) }
+        : { status: 'Delivered', deliveredAt: range || { $ne: null } }
+
+    const orders = await CustomerOrder.find(filter)
+      .select('pricing items.product items.productId items.variantId items.name items.genericName items.category items.brand items.image items.packSize items.quantity items.unitCost items.lineTotal')
+      .lean()
+
+    // cost price for lines saved before the cost snapshot existed
+    const missing = [...new Set(orders.flatMap((o) => o.items.filter((i) => i.unitCost == null).map((i) => String(i.product))))]
+    const costMap = new Map()
+    if (missing.length) {
+      for (const p of await Product.find({ _id: { $in: missing } }).select('purchasePrice variants.variantId variants.purchasePrice').lean()) {
+        costMap.set(String(p._id), Number(p.purchasePrice) || 0)
+        for (const v of p.variants || []) costMap.set(`${p._id}:${v.variantId}`, Number(v.purchasePrice) > 0 ? Number(v.purchasePrice) : Number(p.purchasePrice) || 0)
+      }
     }
-    if (start && end) {
-      orderFilter.createdAt = { $gte: start, $lte: end }
-    }
 
-    const [orders, catalogProducts] = await Promise.all([
-      SaleOrder.find(orderFilter).lean(),
-      Product.find({}, { productId: 1, name: 1, genericName: 1, category: 1, image: 1 }).lean(),
-    ])
-
-    const productMetaById = new Map()
-    const productMetaByCode = new Map()
-    for (const p of catalogProducts) {
-      productMetaById.set(String(p._id), p)
-      if (p.productId) productMetaByCode.set(p.productId.toUpperCase(), p)
-    }
-
-    const aggMap = new Map()
-    for (const order of orders) {
-      for (const item of order.items || []) {
-        const meta =
-          productMetaById.get(String(item.productId)) ||
-          productMetaByCode.get(String(item.productCode || '').toUpperCase())
-
-        const code = meta?.productId || item.productCode || String(item.productId || item.name)
-        const qty = Number(item.qty) || 0
-        const revenue = Number(item.lineTotal) || Number(item.sellingPrice || 0) * qty
-        const cost = (Number(item.purchasePrice) || 0) * qty
-
-        const existing = aggMap.get(code) || {
-          productId: code,
-          name: meta?.name || item.name || 'Unnamed Medicine',
-          genericName: meta?.genericName || item.genericName || '-',
-          category: meta?.category || 'General',
-          image: meta?.image || '/images/med-tablets.jpg',
+    const agg = new Map()
+    for (const o of orders) {
+      const subtotal = Number(o.pricing?.subtotal) || 0
+      const discountShare = subtotal > 0 ? (Number(o.pricing?.orderDiscount) || 0) / subtotal : 0
+      for (const i of o.items || []) {
+        const qty = Number(i.quantity) || 0
+        const gross = Number(i.lineTotal) || 0
+        const discount = gross * discountShare
+        const unitCost = i.unitCost ?? costMap.get(i.variantId ? `${i.product}:${i.variantId}` : String(i.product)) ?? 0
+        const key = i.productId || String(i.product)
+        const row = agg.get(key) || {
+          productId: i.productId || '',
+          name: i.name || 'Unnamed product',
+          genericName: i.genericName || '—',
+          category: i.category || 'General',
+          brand: i.brand || '',
+          image: i.image || '',
+          orders: 0,
           unitsSold: 0,
+          grossSales: 0,
+          discount: 0,
           revenue: 0,
           cost: 0,
           profit: 0,
         }
-
-        existing.unitsSold += qty
-        existing.revenue += revenue
-        existing.cost += cost
-        existing.profit = existing.revenue - existing.cost
-        aggMap.set(code, existing)
+        row.orders += 1
+        row.unitsSold += qty
+        row.grossSales += gross
+        row.discount += discount
+        row.revenue += gross - discount
+        row.cost += unitCost * qty
+        agg.set(key, row)
       }
     }
 
-    let rows = Array.from(aggMap.values()).sort((a, b) => b.revenue - a.revenue)
+    let rows = [...agg.values()].map((r) => {
+      const out = { ...r, grossSales: r2(r.grossSales), discount: r2(r.discount), revenue: r2(r.revenue), cost: r2(r.cost) }
+      out.profit = r2(out.revenue - out.cost)
+      out.marginPct = out.revenue > 0 ? Math.round((out.profit / out.revenue) * 1000) / 10 : 0
+      return out
+    })
+    rows.sort((a, b) => b.revenue - a.revenue)
 
-    const q = search.trim().toLowerCase()
-    if (q) {
-      rows = rows.filter(
-        (r) =>
-          r.name.toLowerCase().includes(q) ||
-          r.genericName.toLowerCase().includes(q) ||
-          r.productId.toLowerCase().includes(q) ||
-          r.category.toLowerCase().includes(q),
-      )
-    }
+    const q = String(search).trim().toLowerCase()
+    if (q) rows = rows.filter((r) => [r.name, r.genericName, r.productId, r.category, r.brand].some((v) => String(v).toLowerCase().includes(q)))
 
     const totals = rows.reduce(
-      (acc, r) => {
-        acc.unitsSold += r.unitsSold
-        acc.revenue += r.revenue
-        acc.cost += r.cost
-        acc.profit += r.profit
-        return acc
-      },
-      { unitsSold: 0, revenue: 0, cost: 0, profit: 0 },
+      (t, r) => ({
+        unitsSold: t.unitsSold + r.unitsSold,
+        grossSales: r2(t.grossSales + r.grossSales),
+        discount: r2(t.discount + r.discount),
+        revenue: r2(t.revenue + r.revenue),
+        cost: r2(t.cost + r.cost),
+        profit: r2(t.profit + r.profit),
+      }),
+      { unitsSold: 0, grossSales: 0, discount: 0, revenue: 0, cost: 0, profit: 0 },
     )
 
-    res.json({
-      success: true,
-      period,
-      label,
-      count: rows.length,
-      totals,
-      data: rows,
-    })
+    res.json({ success: true, period, basis, label, orders: orders.length, count: rows.length, totals, data: rows })
   } catch (error) {
     next(error)
   }

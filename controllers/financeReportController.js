@@ -28,7 +28,19 @@ const isYmd = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))
  */
 export async function getRevenue(req, res, next) {
   try {
-    const range = dateRange(req.query.from, req.query.to)
+    res.json({ success: true, data: await computeRevenue(req.query.from, req.query.to) })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * The P&L numbers for a BD date range (YYYY-MM-DD, either may be empty = open-ended).
+ * Used by Accounts › Revenue and Reports › Profit & Loss so both always agree.
+ */
+export async function computeRevenue(from, to) {
+  {
+    const range = dateRange(from, to)
     const inRange = (d) => d && (!range || ((!range.$gte || d >= range.$gte) && (!range.$lte || d <= range.$lte)))
 
     const deliveredMatch = { deliveredAt: { $ne: null }, status: { $in: ['Delivered', 'Returned'] } }
@@ -74,8 +86,10 @@ export async function getRevenue(req, res, next) {
         days.set(date, {
           date,
           deliveries: 0,
+          units: 0,
           returns: 0,
-          productSales: 0,
+          productSales: 0, // items at original price
+          orderDiscount: 0, // Order Discount given (Settings › Charges & Fees)
           deliveryIncome: 0,
           sales: 0,
           salesReturns: 0,
@@ -98,7 +112,9 @@ export async function getRevenue(req, res, next) {
       if (inRange(o.deliveredAt)) {
         const r = row(dayOf(o.deliveredAt))
         r.deliveries += 1
+        r.units += o.items.reduce((n, i) => n + (Number(i.quantity) || 0), 0)
         r.productSales += Number(p.subtotal) || 0
+        r.orderDiscount += Number(p.orderDiscount) || 0
         r.deliveryIncome += Number(p.deliveryCharge) || 0
         r.sales += exVat
         r.vat += vat
@@ -115,9 +131,9 @@ export async function getRevenue(req, res, next) {
     for (const e of expenses) row(dayOf(e.date)).expenses += e.amount
 
     // with a date range, show every day (up to ~3 months) so the table has no gaps
-    if (isYmd(req.query.from) && isYmd(req.query.to)) {
-      const start = new Date(`${req.query.from}T00:00:00Z`)
-      const end = new Date(`${req.query.to}T00:00:00Z`)
+    if (isYmd(from) && isYmd(to)) {
+      const start = new Date(`${from}T00:00:00Z`)
+      const end = new Date(`${to}T00:00:00Z`)
       const span = Math.round((end - start) / 86400000)
       if (span >= 0 && span <= 92) {
         for (let d = 0; d <= span; d += 1) row(new Date(start.getTime() + d * 86400000).toISOString().slice(0, 10))
@@ -136,16 +152,14 @@ export async function getRevenue(req, res, next) {
 
     const sum = (k) => round2(list.reduce((s, r) => s + r[k], 0))
     const totals = Object.fromEntries(
-      ['deliveries', 'returns', 'productSales', 'deliveryIncome', 'sales', 'salesReturns', 'netSales', 'vat', 'cogs', 'grossProfit', 'expenses', 'netProfit'].map((k) => [k, sum(k)]),
+      ['deliveries', 'units', 'returns', 'productSales', 'orderDiscount', 'deliveryIncome', 'sales', 'salesReturns', 'netSales', 'vat', 'cogs', 'grossProfit', 'expenses', 'netProfit'].map((k) => [k, sum(k)]),
     )
     const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0)
 
     const byCategory = new Map()
     for (const e of expenses) byCategory.set(e.category, (byCategory.get(e.category) || 0) + e.amount)
 
-    res.json({
-      success: true,
-      data: {
+    return {
         days: list,
         totals: {
           ...totals,
@@ -158,10 +172,7 @@ export async function getRevenue(req, res, next) {
           .map(([category, amount]) => ({ category, amount: round2(amount) }))
           .sort((a, b) => b.amount - a.amount),
         warnings,
-      },
-    })
-  } catch (error) {
-    next(error)
+    }
   }
 }
 
