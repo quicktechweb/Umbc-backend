@@ -7,6 +7,7 @@ const PLATFORMS = ['android', 'ios', 'web']
 // FCM errors that mean "this token is dead" → remove it
 const DEAD_TOKEN_ERRORS = new Set([
   'messaging/registration-token-not-registered',
+  'messaging/installation-id-not-registered', // dead FID
   'messaging/invalid-registration-token',
   'messaging/invalid-argument',
 ])
@@ -17,13 +18,41 @@ const normalizePlatform = (p) => {
 }
 
 /**
+ * What kind of device id the app sent:
+ *   'fid'   — Firebase Installation ID, 22 chars (e.g. "f4kpPGdCSc2w8c8sJ2IwnG").
+ *             New FCM (2026): app calls FirebaseMessaging.register() → onRegistered gives the FID.
+ *   'token' — old FCM registration token, ~150+ chars ("xxxx:APA91b…") from getToken() (deprecated, still works).
+ *   null    — neither.
+ */
+export function deviceIdKind(value) {
+  const v = String(value || '').trim()
+  if (/^[A-Za-z0-9_-]{22}$/.test(v)) return 'fid'
+  if (v.length >= 100 && v.length <= 4096 && !/\s/.test(v)) return 'token'
+  return null
+}
+
+/** Device id from a request body — fid / installationId (new) or fcmToken / deviceToken / token (old). */
+export const readDeviceId = (body = {}) =>
+  String(body.fid ?? body.installationId ?? body.fcmToken ?? body.deviceToken ?? body.token ?? '').trim()
+
+/** null when the value can receive push, otherwise the reason. */
+export function fcmTokenProblem(token) {
+  const value = String(token || '').trim()
+  if (!value) return 'fid (Firebase Installation ID) or fcmToken is required'
+  if (!deviceIdKind(value)) {
+    return 'Not a Firebase Installation ID (22 characters) or FCM registration token. Send the FID from FirebaseMessaging register() / onRegistered.'
+  }
+  return null
+}
+
+/**
  * Save a device's FCM token for a customer.
  * A token belongs to ONE device, so it is removed from any other account first
  * (e.g. someone logged out and another user logged in on the same phone).
  */
 export async function saveDeviceToken(customerId, token, platform) {
   const value = String(token || '').trim()
-  if (!value || value.length > 4096) return false
+  if (fcmTokenProblem(value)) return false
   const entry = { token: value, platform: normalizePlatform(platform), updatedAt: new Date() }
 
   await Customer.updateMany(
@@ -82,7 +111,11 @@ export async function notifyCustomer(customer, { type = 'general', title, body =
     }
 
     const owner = await Customer.findById(customer._id).select('+fcmTokens').lean()
-    const tokens = (owner?.fcmTokens || []).map((t) => t.token)
+    const saved = (owner?.fcmTokens || []).map((t) => t.token)
+    // new FCM targets FIDs, old app versions still send registration tokens — send to both
+    const regTokens = saved.filter((t) => deviceIdKind(t) === 'token')
+    const fids = saved.filter((t) => deviceIdKind(t) === 'fid')
+    const tokens = [...regTokens, ...fids] // same order as the responses below
     if (tokens.length === 0) {
       notification.push = { status: 'no_device', successCount: 0, failureCount: 0 }
       await notification.save()
@@ -91,7 +124,8 @@ export async function notifyCustomer(customer, { type = 'general', title, body =
 
     const unread = await CustomerNotification.countDocuments({ customer: customer._id, isRead: false })
     const response = await messaging.sendEachForMulticast({
-      tokens,
+      ...(regTokens.length ? { tokens: regTokens } : {}),
+      ...(fids.length ? { fids } : {}),
       notification: { title, body, ...(image ? { imageUrl: image } : {}) },
       data: {
         ...cleanData,
@@ -142,6 +176,24 @@ export const welcomeNotification = (customer) => ({
   data: { screen: 'home', userId: customer.userId },
 })
 
+/** After sign-up: the account waits for approval. */
+export const registrationReceivedNotification = (customer) => ({
+  type: 'account',
+  title: 'Registration received 📝',
+  body: `Thanks ${customer.fullName.split(' ')[0]}! Your account (${customer.userId}) is being reviewed. We will notify you once it is approved.`,
+  data: { screen: 'login', userId: customer.userId, status: 'Pending' },
+})
+
+/** Superadmin activated the account (first approval or re-activation). */
+export const accountActivatedNotification = (customer, { firstApproval }) => ({
+  type: 'account',
+  title: firstApproval ? 'Account approved ✅' : 'Account activated ✅',
+  body: firstApproval
+    ? `Welcome to UMBC! Your account (${customer.userId}) for ${customer.organizationName} is approved. You can now log in and order.`
+    : 'Your UMBC account is active again. You can log in and order.',
+  data: { screen: 'login', userId: customer.userId, status: 'Active' },
+})
+
 const STATUS_MESSAGES = {
   Accepted: ['Order accepted ✅', 'We have accepted your order and are preparing it.'],
   'In Process': ['Order is being prepared 📦', 'Your medicines are being packed.'],
@@ -175,4 +227,26 @@ export const orderPlacedNotification = (order) => {
     body: `${units} unit${units === 1 ? '' : 's'} · Total ৳${total} · ${order.paymentMethod?.label || ''}. We will confirm it soon.`,
     data: { screen: 'order_details', orderId: order.orderId, status: order.status },
   }
+}
+
+/** Payment verified / refunded by the admin (Order page, bKash Logs). */
+export const orderPaymentNotification = (order) => {
+  const amount = (n) => `৳${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+  if (order.paymentStatus === 'Paid') {
+    return {
+      type: 'payment',
+      title: `${order.orderId} · Payment received 💳`,
+      body: `We received your payment of ${amount(order.pricing?.total)}${order.paymentMethod?.transactionId ? ` (TrxID ${order.paymentMethod.transactionId})` : ''}. Thank you!`,
+      data: { screen: 'order_details', orderId: order.orderId, paymentStatus: 'Paid' },
+    }
+  }
+  if (order.paymentStatus === 'Refunded') {
+    return {
+      type: 'payment',
+      title: `${order.orderId} · Refund processed ↩️`,
+      body: `${amount(order.refund?.amount || order.pricing?.total)} has been refunded to you.${order.refund?.note ? ` Note: ${order.refund.note}` : ''}`,
+      data: { screen: 'order_details', orderId: order.orderId, paymentStatus: 'Refunded' },
+    }
+  }
+  return null
 }

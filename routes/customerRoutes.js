@@ -21,6 +21,7 @@ import {
   registerFcmToken,
   deleteFcmToken,
   getMyNotifications,
+  getMyNotification,
   getUnreadCount,
   markNotificationRead,
   markAllNotificationsRead,
@@ -125,6 +126,7 @@ router.post('/fcm-token', protectCustomer, registerFcmToken) // save this phone'
 router.delete('/fcm-token', protectCustomer, deleteFcmToken) // on logout
 router.get('/notifications', protectCustomer, getMyNotifications)
 router.get('/notifications/unread-count', protectCustomer, getUnreadCount)
+router.get('/notifications/:id', protectCustomer, getMyNotification) // open one → read
 router.patch('/notifications/read-all', protectCustomer, markAllNotificationsRead)
 router.post('/notifications/test', protectCustomer, testPushLimiter, sendTestNotification)
 router.patch('/notifications/:id/read', protectCustomer, markNotificationRead)

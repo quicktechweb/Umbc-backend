@@ -94,6 +94,7 @@ const customerOrderSchema = new mongoose.Schema(
       orderDiscountPercent: { type: Number, default: 0 }, // Settings › Order Discount tier used
       orderDiscountMinOrder: { type: Number, default: 0 },
       orderDiscount: { type: Number, default: 0 }, // ৳ off the subtotal
+      discountedSubtotal: { type: Number, default: 0 }, // subtotal - orderDiscount (price after discount)
       deliveryCharge: { type: Number, default: 0 },
       vatEnabled: { type: Boolean, default: false },
       vatPercent: { type: Number, default: 0 },

@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken'
-import Customer from '../models/Customer.js'
+import Customer, { ACCOUNT_BLOCKED } from '../models/Customer.js'
 
 /**
  * Protect app routes: requires `Authorization: Bearer <token>` from /api/customers/login.
@@ -33,8 +33,10 @@ export async function protectCustomer(req, res, next) {
     if (!customer) {
       return res.status(401).json({ success: false, message: 'Account not found' })
     }
+    // deactivated while logged in → the old token stops working at once
     if (customer.status !== 'Active') {
-      return res.status(403).json({ success: false, message: 'Your account is suspended' })
+      const blocked = ACCOUNT_BLOCKED[customer.status] || ACCOUNT_BLOCKED.Inactive
+      return res.status(403).json({ success: false, code: blocked.code, status: customer.status, message: blocked.message })
     }
     req.customer = customer
     next()

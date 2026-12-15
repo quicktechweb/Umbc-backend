@@ -1,16 +1,34 @@
 import jwt from 'jsonwebtoken'
-import Customer from '../models/Customer.js'
+import Customer, { ACCOUNT_BLOCKED } from '../models/Customer.js'
 import { uploadToImgBB } from '../utils/imgbb.js'
-import { saveDeviceToken, notifyInBackground, welcomeNotification } from '../services/notificationService.js'
+import {
+  fcmTokenProblem,
+  readDeviceId,
+  saveDeviceToken,
+  notifyInBackground,
+  registrationReceivedNotification,
+} from '../services/notificationService.js'
+import { isPushEnabled } from '../utils/firebase.js'
 
-/** Optional FCM token sent with register / login: { fcmToken, platform } */
+/**
+ * Optional device id sent with register / login: { fid, platform } (or old { fcmToken, platform }).
+ * Never blocks login — the result is returned as "push" so the app knows if this phone will get notifications.
+ */
 async function rememberDevice(customer, body = {}) {
-  const token = String(body.fcmToken ?? body.deviceToken ?? '').trim()
-  if (!token) return
+  const token = readDeviceId(body)
+  if (!token) return { registered: false, message: 'No fid sent — this phone will not get push notifications' }
+  const problem = fcmTokenProblem(token)
+  if (problem) return { registered: false, message: problem }
   try {
     await saveDeviceToken(customer._id, token, body.platform)
+    return {
+      registered: true,
+      enabled: isPushEnabled(),
+      message: isPushEnabled() ? 'This phone will receive notifications' : 'Device saved, but push is OFF on the server (Firebase key missing)',
+    }
   } catch (err) {
     console.warn('[notification] could not save device token:', err.message)
+    return { registered: false, message: 'Could not save the device token' }
   }
 }
 
@@ -95,11 +113,27 @@ export async function registerCustomer(req, res, next) {
       })
     }
 
-    const customer = await Customer.create({ fullName, phone, email, organizationName, password })
-    await rememberDevice(customer, req.body)
-    res.status(201).json({ ...authResponse(customer), message: 'Account created successfully' })
-    // welcome notification (saved + pushed to the phone) — does not delay the response
-    notifyInBackground(customer, welcomeNotification(customer))
+    // every new account waits for superadmin approval (Users › All Users) — no token until then
+    const customer = await Customer.create({
+      fullName,
+      phone,
+      email,
+      organizationName,
+      password,
+      status: 'Pending',
+      statusChangedAt: new Date(),
+      statusHistory: [{ status: 'Pending', note: 'Registered from the app', by: 'Customer' }],
+    })
+    const push = await rememberDevice(customer, req.body) // so the "approved" push reaches this phone
+    res.status(201).json({
+      success: true,
+      code: ACCOUNT_BLOCKED.Pending.code,
+      status: 'Pending',
+      message: 'Registration successful. Your account is being processed — you can log in after approval.',
+      user: customer.toPublic(),
+      push,
+    })
+    notifyInBackground(customer, registrationReceivedNotification(customer))
   } catch (error) {
     // unique index race (two sign-ups at the same moment)
     if (error?.code === 11000) {
@@ -142,15 +176,23 @@ export async function loginCustomer(req, res, next) {
     if (!customer || !(await customer.matchPassword(password))) {
       return res.status(401).json({ success: false, message: 'Invalid email/phone or password' })
     }
+    // Pending / Inactive / Rejected cannot log in (checked after the password, so status is never leaked)
     if (customer.status !== 'Active') {
-      return res.status(403).json({ success: false, message: 'Your account is suspended' })
+      const blocked = ACCOUNT_BLOCKED[customer.status] || ACCOUNT_BLOCKED.Inactive
+      return res.status(403).json({
+        success: false,
+        code: blocked.code,
+        status: customer.status,
+        message: blocked.message,
+        ...(customer.statusNote ? { reason: customer.statusNote } : {}),
+      })
     }
 
     customer.lastLoginAt = new Date()
     await customer.save()
-    await rememberDevice(customer, req.body)
+    const push = await rememberDevice(customer, req.body)
 
-    res.json({ ...authResponse(customer), message: 'Login successful' })
+    res.json({ ...authResponse(customer), message: 'Login successful', push })
   } catch (error) {
     next(error)
   }

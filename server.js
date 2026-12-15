@@ -25,6 +25,8 @@ import inventoryRoutes from './routes/inventoryRoutes.js'
 import accountRoutes from './routes/accountRoutes.js'
 import adminOrderRoutes from './routes/adminOrderRoutes.js'
 import searchRoutes from './routes/searchRoutes.js'
+import adminCustomerRoutes from './routes/adminCustomerRoutes.js'
+import { migrateCustomerStatuses } from './controllers/adminCustomerController.js'
 import { migrateLegacyOrderStatuses } from './controllers/adminOrderController.js'
 import { recalcAllSuppliers } from './services/supplierLedger.js'
 import { seedOpeningMovements } from './services/stockService.js'
@@ -102,6 +104,7 @@ app.use('/api/supplier-payments', supplierPaymentRoutes) // due payments to supp
 app.use('/api/purchases', purchaseRoutes) // purchase entry / list (stock in)
 app.use('/api/inventory', inventoryRoutes) // all stock, ledger, adjustment, barcode, alerts
 app.use('/api/accounts', accountRoutes) // cash flow, expenses, payment accounts, revenue, bKash logs
+app.use('/api/admin/customers', adminCustomerRoutes) // superadmin › All Users (approve / deactivate app customers)
 app.use('/api/admin/orders', adminOrderRoutes) // superadmin order reports (app orders)
 
 app.use(notFound)
@@ -117,6 +120,7 @@ connectDB().then(async () => {
   await syncProductVariantIds().catch((err) =>
     console.error('Variant id sync failed:', err.message),
   )
+  await migrateCustomerStatuses().catch((err) => console.error('Customer status migration failed:', err.message))
   await migrateLegacyOrderStatuses().catch((err) =>
     console.error('Order status migration failed:', err.message),
   )

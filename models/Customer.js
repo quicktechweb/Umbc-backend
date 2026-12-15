@@ -34,6 +34,24 @@ const addressSchema = new mongoose.Schema(
   { _id: false },
 )
 
+export const CUSTOMER_STATUSES = ['Pending', 'Active', 'Inactive', 'Rejected']
+
+/** Why a non-active account cannot log in — same text for login and for every app request. */
+export const ACCOUNT_BLOCKED = {
+  Pending: {
+    code: 'ACCOUNT_PENDING',
+    message: 'Your account is being processed. You can log in once it is approved by UMBC.',
+  },
+  Inactive: {
+    code: 'ACCOUNT_INACTIVE',
+    message: 'Your account has been deactivated. Please contact UMBC support.',
+  },
+  Rejected: {
+    code: 'ACCOUNT_REJECTED',
+    message: 'Your registration was not approved. Please contact UMBC support.',
+  },
+}
+
 const customerSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true, maxlength: 100 },
@@ -46,7 +64,26 @@ const customerSchema = new mongoose.Schema(
     tradeLicense: { type: documentSchema, default: () => ({}) },
     tinCertificate: { type: tinSchema, default: () => ({}) },
     password: { type: String, required: true, minlength: 6, select: false },
-    status: { type: String, enum: ['Active', 'Suspended'], default: 'Active' },
+    // Pending  = registered, waiting for superadmin approval (cannot log in)
+    // Active   = approved (can log in and order)
+    // Inactive = deactivated by superadmin (cannot log in; can be activated again)
+    // Rejected = registration not approved (cannot log in)
+    status: { type: String, enum: CUSTOMER_STATUSES, default: 'Pending' },
+    statusNote: { type: String, default: '', trim: true, maxlength: 300 }, // reason shown to the customer
+    statusChangedAt: { type: Date, default: null },
+    approvedAt: { type: Date, default: null }, // first approval
+    statusHistory: {
+      type: [
+        {
+          _id: false,
+          status: { type: String, enum: CUSTOMER_STATUSES },
+          note: { type: String, default: '' },
+          by: { type: String, default: '' },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     lastLoginAt: { type: Date, default: null },
     // Firebase Cloud Messaging device tokens (one per phone / browser) — never returned by the API
     fcmTokens: {
@@ -64,6 +101,8 @@ const customerSchema = new mongoose.Schema(
   },
   { timestamps: true },
 )
+
+customerSchema.index({ status: 1, createdAt: -1 })
 
 customerSchema.plugin(autoIdPlugin, { field: 'userId', prefix: 'USR-', sequence: 'customer' })
 
@@ -108,6 +147,7 @@ customerSchema.methods.toPublic = function toPublic() {
       images: this.tinCertificate?.images || [],
     },
     status: this.status,
+    statusNote: this.statusNote || '',
     createdAt: this.createdAt,
   }
 }

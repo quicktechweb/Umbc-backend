@@ -11,7 +11,8 @@ import {
   STATUS_FLOW,
 } from '../config/orderOptions.js'
 import { buildPaginationMeta, escapeRegex, getPagination } from '../utils/pagination.js'
-import { notifyInBackground, orderStatusNotification } from '../services/notificationService.js'
+import { toOrderSummary } from '../utils/orderSummary.js'
+import { notifyInBackground, orderPaymentNotification, orderStatusNotification } from '../services/notificationService.js'
 
 /**
  * Superadmin › Order Reports (app / customer orders).
@@ -152,6 +153,7 @@ function toAdminOrder(o) {
     itemCount: o.items?.length || 0,
     totalUnits: o.totalUnits || 0,
     brands: [...new Set((o.items || []).map((i) => i.brand).filter(Boolean))],
+    summary: toOrderSummary(o.pricing), // originalPrice → discountPercent → discountOrderPrice → grandTotal
     pricing: o.pricing,
     total: round2(o.pricing?.total),
     costBreakdown: o.costBreakdown || [],
@@ -281,6 +283,10 @@ export async function getAdminOrders(req, res, next) {
             amount: { $sum: '$pricing.total' },
             sales: { $sum: { $cond: [{ $in: ['$status', NON_SALE_STATUSES] }, 0, '$pricing.total'] } },
             paid: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'Paid'] }, '$pricing.total', 0] } },
+            orderDiscount: {
+              $sum: { $cond: [{ $in: ['$status', NON_SALE_STATUSES] }, 0, { $ifNull: ['$pricing.orderDiscount', 0] }] },
+            },
+            discountedOrders: { $sum: { $cond: [{ $gt: [{ $ifNull: ['$pricing.orderDiscount', 0] }, 0] }, 1, 0] } },
             units: { $sum: '$totalUnits' },
             pending: { $sum: { $cond: [{ $eq: ['$status', 'Pending'] }, 1, 0] } },
             delivered: { $sum: { $cond: [{ $eq: ['$status', 'Delivered'] }, 1, 0] } },
@@ -305,6 +311,8 @@ export async function getAdminOrders(req, res, next) {
         salesAmount: round2(stats.sales),
         paidAmount: round2(stats.paid),
         unpaidAmount: round2((stats.sales || 0) - (stats.paid || 0)),
+        orderDiscount: round2(stats.orderDiscount), // ৳ given as Order Discount (excl. cancelled)
+        discountedOrders: stats.discountedOrders || 0,
         totalUnits: stats.units || 0,
         pending: stats.pending || 0,
         delivered: stats.delivered || 0,
@@ -463,6 +471,12 @@ export async function updateOrderPayment(req, res, next) {
     order.statusHistory.push({ status: order.status, note: `Payment marked ${paymentStatus}${where}`, by: 'Super Admin' })
     await order.save()
     await syncOrderLedger(order) // money in / refund out in Cash Flow
+    // tell the customer: "Payment received" / "Refund processed" (Unpaid = correction, no push)
+    const payNote = orderPaymentNotification(order)
+    if (payNote) {
+      const customer = await Customer.findById(order.customer)
+      if (customer) notifyInBackground(customer, payNote)
+    }
     const fresh = await CustomerOrder.findById(order._id).populate('customer', CUSTOMER_FIELDS).lean()
     res.json({ success: true, message: `${order.orderId} payment → ${paymentStatus}`, data: toAdminOrder(fresh) })
   } catch (error) {

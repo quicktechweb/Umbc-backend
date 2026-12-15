@@ -5,7 +5,8 @@ import mongoose from 'mongoose'
  * Every notification is saved here; it is ALSO pushed to the customer's
  * devices through Firebase when push is configured.
  */
-export const NOTIFICATION_TYPES = ['welcome', 'order_placed', 'order_status', 'general']
+// welcome / account = sign-up & approval · order_placed / order_status / payment = orders · general = test & announcements
+export const NOTIFICATION_TYPES = ['welcome', 'account', 'order_placed', 'order_status', 'payment', 'general']
 
 const customerNotificationSchema = new mongoose.Schema(
   {

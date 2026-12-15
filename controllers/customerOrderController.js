@@ -1,3 +1,4 @@
+import { toOrderSummary } from '../utils/orderSummary.js'
 import mongoose from 'mongoose'
 import Product from '../models/Product.js'
 import { changeStock, recordMovements, revertChanges } from '../services/stockService.js'
@@ -426,6 +427,7 @@ function buildCostBreakdown(lines, delivery, vat, discounts = []) {
     orderDiscountPercent: tier ? tier.percent : 0,
     orderDiscountMinOrder: tier ? tier.minOrder : 0,
     orderDiscount,
+    discountedSubtotal: taxable, // price after the order discount
     deliveryCharge,
     vatEnabled: vat.enabled,
     vatPercent: vat.enabled ? vat.percent : 0,
@@ -445,7 +447,8 @@ function buildCostBreakdown(lines, delivery, vat, discounts = []) {
           label: `Order Discount (${tier.percent}% on ৳${tier.minOrder.toLocaleString('en-US')}+)`,
           amount: -orderDiscount,
           display: `-${taka(orderDiscount)}`,
-        }]
+        },
+        { key: 'discountedSubtotal', label: 'Price After Discount', amount: taxable, display: taka(taxable) }]
       : []),
     {
       key: 'delivery',
@@ -664,6 +667,7 @@ function toOrderResponse(order) {
     deliveryOption: o.deliveryOption,
     paymentMethod: o.paymentMethod,
     deliveryNotes: o.notes,
+    summary: toOrderSummary(o.pricing),
     pricing: o.pricing,
     costBreakdown: o.costBreakdown || [],
     statusHistory: o.statusHistory,
@@ -740,6 +744,7 @@ export async function previewOrder(req, res, next) {
         paymentStatus: draft.paymentStatus,
         deliveryNotes: draft.notes,
         pricing: draft.pricing,
+        summary: toOrderSummary(draft.pricing),
         costBreakdown: draft.costBreakdown,
         nextDiscount: draft.nextDiscount, // "add ৳X more for Y% off" (null when none)
       },
@@ -778,15 +783,24 @@ export async function placeOrder(req, res, next) {
     const sent = readJson(body.costBreakdown ?? body.pricing, null)
     const summary = readJson(body.summary, null)
     const expectedRaw = body.expectedTotal ?? body.totalPayable ?? summary?.grandTotal ?? sent?.total
-    if (expectedRaw !== undefined && expectedRaw !== '' && Number.isFinite(Number(expectedRaw))) {
-      if (round2(Number(expectedRaw)) !== pricing.total) {
-        return res.status(409).json({
-          success: false,
-          code: 'PRICE_CHANGED',
-          message: `Prices have changed. New total is ${taka(pricing.total)}, please review your order`,
-          data: { pricing, costBreakdown },
-        })
-      }
+    const server = toOrderSummary(pricing)
+    const differs = (sentValue, serverValue) =>
+      sentValue !== undefined && sentValue !== null && sentValue !== '' &&
+      Number.isFinite(Number(sentValue)) && round2(Number(sentValue)) !== serverValue
+    if (
+      differs(expectedRaw, pricing.total) ||
+      differs(summary?.discountPercent, server.discountPercent) ||
+      // no discount: the app may send 0 or the original price — both fine
+      (server.discountPercent > 0
+        ? differs(summary?.discountOrderPrice, server.discountOrderPrice)
+        : differs(summary?.discountOrderPrice, 0) && differs(summary?.discountOrderPrice, server.originalPrice))
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: 'PRICE_CHANGED',
+        message: `Prices have changed. New total is ${taka(pricing.total)}, please review your order`,
+        data: { summary: server, pricing, costBreakdown },
+      })
     }
 
     // reserve stock atomically (never sells more than available)
