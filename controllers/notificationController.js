@@ -9,7 +9,7 @@ import { getPagination, buildPaginationMeta } from '../utils/pagination.js'
  *
  *   POST   /api/customers/fcm-token                 save this device's FCM token
  *   DELETE /api/customers/fcm-token                 remove it (on logout)
- *   GET    /api/customers/notifications             ALL my notifications (+ sections, unreadCount)
+ *   GET    /api/customers/notifications             ALL my notifications (+ unreadCount)
  *                                                    ?markRead=true  → opening the screen marks them read
  *   GET    /api/customers/notifications/:id         open one (marks it read)
  *   GET    /api/customers/notifications/unread-count
@@ -124,18 +124,19 @@ export async function getMyNotifications(req, res, next) {
 
     const data = items.map(toResponse)
     // grouped for a sectioned list: [{ title: 'Today', items: [...] }, { title: 'Yesterday', … }]
-    const sections = []
-    for (const n of data) {
-      const last = sections[sections.length - 1]
-      if (last && last.title === n.section) last.items.push(n)
-      else sections.push({ title: n.section, items: [n] })
-    }
+    // hidden for now — each item still has its own `section` ("Today" / "Yesterday" / date)
+    // const sections = []
+    // for (const n of data) {
+    //   const last = sections[sections.length - 1]
+    //   if (last && last.title === n.section) last.items.push(n)
+    //   else sections.push({ title: n.section, items: [n] })
+    // }
 
     res.json({
       success: true,
       unreadCount: await unreadCount(req.customer._id), // badge after this call
       data,
-      sections,
+      // sections,
       pagination: buildPaginationMeta({ page, limit, totalItems }),
     })
   } catch (error) {
