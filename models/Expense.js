@@ -24,6 +24,7 @@ const expenseSchema = new mongoose.Schema(
     note: { type: String, default: '', trim: true },
     by: { type: String, default: 'Super Admin', trim: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    payroll: { type: mongoose.Schema.Types.ObjectId, ref: 'Payroll', default: null }, // salary paid from Salary Sheet
   },
   { timestamps: true },
 )

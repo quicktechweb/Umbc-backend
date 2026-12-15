@@ -332,6 +332,7 @@ export async function updateAccountExpense(req, res, next) {
   try {
     const expense = await findExpense(req.params.id)
     if (!expense) return bad(res, 'Expense not found', 404)
+    if (expense.payroll) return bad(res, 'This is a salary payment — change it from Users & Employees › Salary Sheet (Undo payment).', 409)
     const { doc, error } = await readExpense(req.body || {}, expense)
     if (error) return bad(res, error)
     expense.set(doc)
@@ -348,6 +349,7 @@ export async function deleteAccountExpense(req, res, next) {
   try {
     const expense = await findExpense(req.params.id)
     if (!expense) return bad(res, 'Expense not found', 404)
+    if (expense.payroll) return bad(res, 'This is a salary payment — undo it from Users & Employees › Salary Sheet.', 409)
     await removeRef('expense', expense._id)
     await expense.deleteOne()
     res.json({ success: true, message: `Expense ${expense.expenseId} deleted — ৳${expense.amount.toLocaleString()} returned to ${expense.accountName}` })
